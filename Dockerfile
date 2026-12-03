@@ -18,7 +18,8 @@ RUN npm ci --omit=dev
 
 # Copy compiled frontend and server source
 COPY --from=builder /app/dist ./dist
-COPY server.ts tsconfig.json ./
+COPY server.ts tsconfig.json firebase-applet-config.json ./
+COPY server/ ./server/
 COPY agents/ ./agents/
 COPY src/types.ts ./src/types.ts
 
