@@ -23,7 +23,6 @@ import ImportGuidePanel from './components/ImportGuidePanel';
 import OverviewTab from './components/tabs/OverviewTab';
 import TransactionsTab from './components/tabs/TransactionsTab';
 import PerformanceTab from './components/tabs/PerformanceTab';
-import InsightsTab from './components/tabs/InsightsTab';
 import ResearchTab from './components/tabs/ResearchTab';
 import ConnectionsTab from './components/tabs/ConnectionsTab';
 import EarningsPrepTab from './components/tabs/EarningsPrepTab';

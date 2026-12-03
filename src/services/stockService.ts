@@ -8,7 +8,7 @@ export async function fetchStockData(ticker: string): Promise<StockData> {
     if (data.error) throw new Error(data.error);
     return data as StockData;
   } catch (e) {
-    console.warn(`Finnhub failed for ${ticker}, using AI fallback:`, e);
+    console.warn(`Yahoo Finance failed for ${ticker}, using AI fallback:`, e);
     return fetchStockFromAI(ticker);
   }
 }

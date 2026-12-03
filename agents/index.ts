@@ -19,9 +19,8 @@ function makeFundamentalsTool() {
 function makeStockQuoteTool() {
   return new FunctionTool({
     name: 'get_stock_quote',
-    description: 'Fetch the current real-time stock quote from Finnhub.',
-    execute: async ({ ticker }: { ticker: string }) =>
-      getStockQuote(ticker, process.env.FINNHUB_API_KEY ?? ''),
+    description: 'Fetch the current real-time stock quote from Yahoo Finance.',
+    execute: async ({ ticker }: { ticker: string }) => getStockQuote(ticker),
   });
 }
 

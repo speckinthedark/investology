@@ -123,23 +123,24 @@ export async function getFundamentals(ticker: string): Promise<Fundamentals> {
   return data;
 }
 
-// ─── get_stock_quote (wraps existing Finnhub logic) ───────────────────────────
+// ─── get_stock_quote ──────────────────────────────────────────────────────────
 
-export async function getStockQuote(ticker: string, apiKey: string): Promise<{
+export async function getStockQuote(ticker: string): Promise<{
   ticker: string; price: number; change: number; changePercent: number; sector: string;
 }> {
-  const res = await fetch(`https://finnhub.io/api/v1/quote?symbol=${ticker}&token=${apiKey}`);
-  if (!res.ok) {
-    throw new Error(`Finnhub API error ${res.status} for ${ticker}`);
+  ticker = ticker.toUpperCase().trim();
+  try {
+    const quote = await yahooFinance.quote(ticker);
+    return {
+      ticker,
+      price: (quote as any).regularMarketPrice ?? 0,
+      change: (quote as any).regularMarketChange ?? 0,
+      changePercent: (quote as any).regularMarketChangePercent ?? 0,
+      sector: 'Unknown',
+    };
+  } catch (err) {
+    throw new Error(`Yahoo Finance quote error for ${ticker}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const quote = await res.json();
-  return {
-    ticker,
-    price: quote.c ?? 0,
-    change: quote.d ?? 0,
-    changePercent: quote.dp ?? 0,
-    sector: 'Unknown',
-  };
 }
 
 // ─── get_price_history (wraps existing Yahoo Finance monthly logic) ────────────
