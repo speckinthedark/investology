@@ -1,16 +1,21 @@
 import { useMemo, useState, ElementType } from 'react';
 import { ResponsiveContainer, AreaChart, Area, PieChart, Pie, Cell } from 'recharts';
 import { TrendingUp, TrendingDown, Activity, BarChart3 } from 'lucide-react';
-import { Holding, StockData } from '../../types';
+import { Holding, PortfolioSnapshot, StockData } from '../../types';
 import { cn } from '../../lib/utils';
 import { usePrivacy, HIDDEN } from '../../contexts/PrivacyContext';
 import TickerLogo from '../shared/TickerLogo';
+import PortfolioPerformanceChart from '../performance/PortfolioPerformanceChart';
 
 interface Props {
   holdings: Holding[];
   stockPrices: Record<string, StockData>;
   totalStockValue: number;
   totalCostBasis: number;
+  snapshots: PortfolioSnapshot[];
+  isSnapshotsLoading: boolean;
+  isCapturingSnapshot: boolean;
+  onCaptureSnapshot: () => Promise<void>;
 }
 
 type EnrichedHolding = Holding & {
@@ -48,7 +53,14 @@ function sectorColor(name: string): string {
 }
 
 export default function PerformanceTab({
-  holdings, stockPrices, totalStockValue, totalCostBasis,
+  holdings,
+  stockPrices,
+  totalStockValue,
+  totalCostBasis,
+  snapshots,
+  isSnapshotsLoading,
+  isCapturingSnapshot,
+  onCaptureSnapshot,
 }: Props) {
   const isHidden = usePrivacy();
   const [sortKey, setSortKey] = useState<SortKey>('gainPct');
@@ -145,6 +157,13 @@ export default function PerformanceTab({
 
   return (
     <div className="flex flex-col gap-6">
+
+      <PortfolioPerformanceChart
+        snapshots={snapshots}
+        isLoading={isSnapshotsLoading}
+        isCapturing={isCapturingSnapshot}
+        onCaptureSnapshot={onCaptureSnapshot}
+      />
 
       {/* ── Stat cards ── */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">

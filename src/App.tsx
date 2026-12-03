@@ -6,6 +6,7 @@ import { Toaster, toast } from 'sonner';
 import { useAuth } from './hooks/useAuth';
 import { usePortfolio } from './hooks/usePortfolio';
 import { useEarningsStories } from './hooks/useEarningsStories';
+import { useSnapshots } from './hooks/useSnapshots';
 import { fetchStockData, fetchSP500YTD, fetchFXRates } from './services/stockService';
 
 import LoginPage from './components/LoginPage';
@@ -37,6 +38,7 @@ export default function App() {
   const { holdings, transactions, cashBalance, firestoreError, setCashBalance, addTransaction, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
   const { stories, saveStory, deleteStory } = useEarningsStories(user);
   const snaptrade = useSnaptrade(user);
+  const { snapshots, isLoading: isSnapshotsLoading, isCapturing: isCapturingSnapshot, captureSnapshot } = useSnapshots(user);
 
   const [stockPrices, setStockPrices] = useState<Record<string, StockData>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -328,6 +330,10 @@ export default function App() {
                     stockPrices={stockPrices}
                     totalStockValue={totalValue}
                     totalCostBasis={totalCostBasis}
+                    snapshots={snapshots}
+                    isSnapshotsLoading={isSnapshotsLoading}
+                    isCapturingSnapshot={isCapturingSnapshot}
+                    onCaptureSnapshot={captureSnapshot}
                   />
                 )}
                 {activeTab === 'deep-dive' && (
