@@ -1,4 +1,12 @@
-import { StockData, StockDetail, StockInsights, ScreenerQuote, StockChartData } from '../types';
+import {
+  BenchmarkRange,
+  BenchmarksResponse,
+  ScreenerQuote,
+  StockChartData,
+  StockData,
+  StockDetail,
+  StockInsights,
+} from '../types';
 
 export async function fetchStockData(ticker: string): Promise<StockData> {
   try {
@@ -92,4 +100,17 @@ export async function fetchStockChart(ticker: string, range: string, interval: s
   );
   if (!res.ok) throw new Error('Failed to fetch chart data');
   return res.json();
+}
+
+const benchmarksCache = new Map<BenchmarkRange, BenchmarksResponse>();
+
+export async function fetchBenchmarks(range: BenchmarkRange): Promise<BenchmarksResponse> {
+  const cached = benchmarksCache.get(range);
+  if (cached) return cached;
+
+  const res = await fetch(`/api/market/benchmarks?range=${encodeURIComponent(range)}`);
+  if (!res.ok) throw new Error('Failed to fetch benchmark data');
+  const data = (await res.json()) as BenchmarksResponse;
+  benchmarksCache.set(range, data);
+  return data;
 }
