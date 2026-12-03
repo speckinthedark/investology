@@ -15,7 +15,21 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 
 dotenv.config();
 
 import { runPortfolioReport, runChat, createChatSession } from './agents/index.js';
-import type { Holding } from './src/types.js';
+import type { BenchmarksResponse, Holding } from './src/types.js';
+import { getAdminServices, type AdminServices } from './server/firebaseAdmin.js';
+import {
+  captureUserSnapshot,
+  createProductionSnapshotDeps,
+  resolveLatestTradingDate,
+  runDailySnapshotCron,
+  type SnapshotDeps,
+} from './server/snapshots.js';
+import {
+  getBenchmarkRangeStart,
+  isBenchmarkRange,
+  normalizeBenchmarkQuotes,
+  verifyCronSecret,
+} from './server/cronAuth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -549,6 +563,100 @@ Write 2-3 sentences of professional analysis covering diversification, strengths
     } catch (e) {
       console.error('S&P 500 YTD error:', e);
       res.status(500).json({ error: 'Failed to fetch S&P 500 data' });
+    }
+  });
+
+  // --- Benchmark daily close series (SPY & QQQ) ---
+  app.get('/api/market/benchmarks', async (req, res) => {
+    const rawRange = typeof req.query.range === 'string' ? req.query.range : '';
+    if (!isBenchmarkRange(rawRange)) {
+      return res.status(400).json({ error: 'Invalid range. Expected one of: 1M, 3M, 6M, YTD, 1Y, 5Y' });
+    }
+
+    try {
+      const period1 = getBenchmarkRangeStart(rawRange);
+      const [spyChart, qqqChart] = await Promise.all([
+        yahooFinance.chart('SPY', { period1, interval: '1d' }),
+        yahooFinance.chart('QQQ', { period1, interval: '1d' }),
+      ]);
+
+      const payload: BenchmarksResponse = {
+        range: rawRange,
+        spy: normalizeBenchmarkQuotes(spyChart?.quotes ?? []),
+        qqq: normalizeBenchmarkQuotes(qqqChart?.quotes ?? []),
+      };
+      res.json(payload);
+    } catch (e) {
+      console.error('Benchmarks error:', e);
+      res.status(500).json({ error: 'Failed to fetch benchmark data' });
+    }
+  });
+
+  let cachedSnapshotDeps: SnapshotDeps | null = null;
+  function getSnapshotContext(): { admin: AdminServices; deps: SnapshotDeps } | null {
+    const admin = getAdminServices();
+    if (!admin) return null;
+    if (!cachedSnapshotDeps) {
+      cachedSnapshotDeps = createProductionSnapshotDeps(admin.db);
+    }
+    return { admin, deps: cachedSnapshotDeps };
+  }
+
+  // --- Daily portfolio snapshot cron ---
+  app.post('/api/cron/snapshot', async (req, res) => {
+    const authCheck = verifyCronSecret(req.headers.authorization, process.env.CRON_SECRET);
+    if (!authCheck.ok) {
+      return res.status(authCheck.status).json({ error: authCheck.error });
+    }
+
+    const ctx = getSnapshotContext();
+    if (!ctx) {
+      return res.status(503).json({ error: 'Firebase Admin not configured' });
+    }
+
+    try {
+      const result = await runDailySnapshotCron(ctx.deps, {
+        force: Boolean(req.body?.force),
+      });
+      res.json(result);
+    } catch (e) {
+      console.error('Daily snapshot cron error:', e);
+      res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to run snapshot cron' });
+    }
+  });
+
+  // --- Manual snapshot capture for authenticated user ---
+  app.post('/api/snapshots/capture', async (req, res) => {
+    const ctx = getSnapshotContext();
+    if (!ctx) {
+      return res.status(503).json({ error: 'Firebase Admin not configured' });
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Missing or invalid Authorization header' });
+    }
+
+    const idToken = authHeader.slice('Bearer '.length).trim();
+    if (!idToken) {
+      return res.status(401).json({ error: 'Missing ID token' });
+    }
+
+    let uid: string;
+    try {
+      const decoded = await ctx.admin.auth.verifyIdToken(idToken);
+      uid = decoded.uid;
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired ID token' });
+    }
+
+    try {
+      const latestTradingDate = await resolveLatestTradingDate(ctx.deps.fetchQuote);
+      const result = await captureUserSnapshot(ctx.deps, uid, latestTradingDate, 'manual');
+      res.json(result);
+    } catch (e) {
+      console.error('Manual snapshot capture error:', e);
+      res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to capture snapshot' });
     }
   });
 
