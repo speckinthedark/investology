@@ -125,14 +125,12 @@ test('mixed buy + sell day ignores <1e-4 share dust and records both real trades
     prices: { NVDA: 125, AAPL: 210, MSFT: 400 },
     cashBalance: 0,
   });
-  assert.equal(res.trades.length, 2);
-  assert.deepEqual(
-    res.trades.sort((a, b) => a.ticker.localeCompare(b.ticker)),
-    [
-      { ticker: 'AAPL', side: 'sell', sharesDelta: 5, price: 210 },
-      { ticker: 'MSFT', side: 'buy', sharesDelta: 2, price: 400 },
-    ],
-  );
+  assert.equal(res.netFlow, -250);
+  assert.ok(Math.abs(res.dailyReturn - (3350.00625 / 3250 - 1)) < 1e-9);
+  assert.deepEqual(res.trades, [
+    { ticker: 'AAPL', side: 'sell', sharesDelta: 5, price: 210 },
+    { ticker: 'MSFT', side: 'buy', sharesDelta: 2, price: 400 },
+  ]);
 });
 
 test('prevSnapshot with totalValue 0 (re-entry after full liquidation) yields dailyReturn 0', () => {
@@ -153,4 +151,113 @@ test('prevSnapshot with totalValue 0 (re-entry after full liquidation) yields da
   assert.equal(res.dailyReturn, 0);
   assert.equal(res.netFlow, 1000);
   assert.equal(res.trades.length, 1);
+});
+
+test('price fallbacks use prevPos.price / splitFactor for held/exited tickers and averagePrice for new holdings', () => {
+  const prev: PortfolioSnapshot = {
+    ...basePrev,
+    totalValue: 3000,
+    stockValue: 3000,
+    costBasis: 2500,
+    cashBalance: 0,
+    positions: {
+      HELD_SPLIT: { shares: 10, price: 200, avgCost: 150 },
+      EXITED: { shares: 10, price: 100, avgCost: 100 },
+    },
+  };
+  const res = computeSnapshotMetrics({
+    prevSnapshot: prev,
+    holdings: [
+      { ticker: 'HELD_SPLIT', shares: 20, averagePrice: 75 },
+      { ticker: 'NEW_NO_PRICE', shares: 4, averagePrice: 50 },
+    ],
+    prices: {},
+    cashBalance: 0,
+    splitFactors: { HELD_SPLIT: 2 },
+  });
+  assert.equal(res.positions.HELD_SPLIT.price, 100);
+  assert.equal(res.positions.NEW_NO_PRICE.price, 50);
+  assert.equal(res.stockValue, 2200);
+  assert.equal(res.netFlow, -800);
+  assert.deepEqual(res.trades, [
+    { ticker: 'EXITED', side: 'sell', sharesDelta: 10, price: 100 },
+    { ticker: 'NEW_NO_PRICE', side: 'buy', sharesDelta: 4, price: 50 },
+  ]);
+});
+
+test('skips non-positive holding shares and treats held-to-zero as an exit', () => {
+  const prev: PortfolioSnapshot = {
+    ...basePrev,
+    totalValue: 1000,
+    stockValue: 1000,
+    costBasis: 900,
+    cashBalance: 0,
+    positions: {
+      AAPL: { shares: 5, price: 200, avgCost: 180 },
+    },
+  };
+  const res = computeSnapshotMetrics({
+    prevSnapshot: prev,
+    holdings: [
+      { ticker: 'AAPL', shares: 0, averagePrice: 180 },
+      { ticker: 'NEG', shares: -3, averagePrice: 100 },
+    ],
+    prices: { AAPL: 210, NEG: 100 },
+    cashBalance: 0,
+  });
+  assert.deepEqual(res.positions, {});
+  assert.equal(res.stockValue, 0);
+  assert.equal(res.costBasis, 0);
+  assert.equal(res.netFlow, -1050);
+  assert.ok(Math.abs(res.dailyReturn - 0.05) < 1e-9);
+  assert.deepEqual(res.trades, [{ ticker: 'AAPL', side: 'sell', sharesDelta: 5, price: 210 }]);
+});
+
+test('reverse split (splitFactor < 1) produces zero fake trades and exact return', () => {
+  const prev: PortfolioSnapshot = {
+    ...basePrev,
+    totalValue: 500,
+    stockValue: 500,
+    costBasis: 400,
+    cashBalance: 0,
+    positions: {
+      RVS: { shares: 100, price: 5, avgCost: 4 },
+    },
+  };
+  const res = computeSnapshotMetrics({
+    prevSnapshot: prev,
+    holdings: [{ ticker: 'RVS', shares: 10, averagePrice: 40 }],
+    prices: { RVS: 51 },
+    cashBalance: 0,
+    splitFactors: { RVS: 0.1 },
+  });
+  assert.deepEqual(res.trades, []);
+  assert.equal(res.netFlow, 0);
+  assert.ok(Math.abs(res.dailyReturn - 0.02) < 1e-9);
+});
+
+test('cash balance changes combined with buy and sell trades yield exact netFlow, return, and sorted trades', () => {
+  const prev: PortfolioSnapshot = {
+    ...basePrev,
+    totalValue: 2000,
+    stockValue: 1000,
+    costBasis: 1000,
+    cashBalance: 1000,
+    positions: {
+      ZZZ: { shares: 10, price: 100, avgCost: 100 },
+    },
+  };
+  // Sell 10 ZZZ @ 110 (+1100 cash), buy 5 AAA @ 100 (-500 cash), plus +500 external cash deposit -> cash = 2100
+  const res = computeSnapshotMetrics({
+    prevSnapshot: prev,
+    holdings: [{ ticker: 'AAA', shares: 5, averagePrice: 100 }],
+    prices: { ZZZ: 110, AAA: 100 },
+    cashBalance: 2100,
+  });
+  assert.equal(res.netFlow, 500);
+  assert.ok(Math.abs(res.dailyReturn - 0.05) < 1e-9);
+  assert.deepEqual(res.trades, [
+    { ticker: 'AAA', side: 'buy', sharesDelta: 5, price: 100 },
+    { ticker: 'ZZZ', side: 'sell', sharesDelta: 10, price: 110 },
+  ]);
 });
