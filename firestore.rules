@@ -125,6 +125,11 @@ service cloud.firestore {
       match /portfolioReport/{docId} {
         allow read, write: if isOwner(uid);
       }
+
+      match /snapshots/{date} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
     }
   }
 }
