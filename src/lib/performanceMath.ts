@@ -35,13 +35,20 @@ const RANGE_LOOKBACK_DAYS: Record<Exclude<BenchmarkRange, 'YTD'>, number> = {
   '5Y': 1825,
 };
 
-function getWindowCutoffDate(range: BenchmarkRange, now: Date): string {
-  const year = now.getUTCFullYear();
+const NY_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function getWindowCutoffDate(range: BenchmarkRange, now: Date): string {
+  const [year, month, day] = NY_DATE_FORMATTER.format(now).split('-').map(Number);
   if (range === 'YTD') {
     return `${year}-01-01`;
   }
   const days = RANGE_LOOKBACK_DAYS[range];
-  const cutoff = new Date(Date.UTC(year, now.getUTCMonth(), now.getUTCDate() - days));
+  const cutoff = new Date(Date.UTC(year, month - 1, day - days));
   return cutoff.toISOString().slice(0, 10);
 }
 

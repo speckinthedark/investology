@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { toast } from 'sonner';
@@ -20,6 +20,7 @@ export function useSnapshots(user: User | null): {
   const [snapshots, setSnapshots] = useState<PortfolioSnapshot[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(user));
   const [isCapturing, setIsCapturing] = useState(false);
+  const capturingRef = useRef(false);
 
   useEffect(() => {
     if (!user) {
@@ -55,8 +56,9 @@ export function useSnapshots(user: User | null): {
   }, [user]);
 
   const captureSnapshot = useCallback(async () => {
-    if (!user || isCapturing) return;
+    if (!user || capturingRef.current) return;
 
+    capturingRef.current = true;
     setIsCapturing(true);
     try {
       const token = await user.getIdToken();
@@ -96,9 +98,10 @@ export function useSnapshots(user: User | null): {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to capture snapshot');
     } finally {
+      capturingRef.current = false;
       setIsCapturing(false);
     }
-  }, [user, isCapturing]);
+  }, [user]);
 
   return {
     snapshots,

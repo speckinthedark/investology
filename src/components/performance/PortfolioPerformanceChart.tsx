@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   CartesianGrid,
@@ -86,8 +86,28 @@ function fmtMaxDrawdown(v: number): string {
   return `${v.toFixed(2)}%`;
 }
 
+function getLatestBenchmarkDate(points: BenchmarkPoint[]): string | null {
+  if (points.length === 0) return null;
+  return points.reduce((max, p) => (p.date > max ? p.date : max), points[0].date);
+}
+
+function isBenchmarksBehindSnapshot(
+  benchmarks: { spy: BenchmarkPoint[]; qqq: BenchmarkPoint[] },
+  latestSnapshotDate: string | null,
+): boolean {
+  if (!latestSnapshotDate) return false;
+  const latestSpy = getLatestBenchmarkDate(benchmarks.spy);
+  const latestQqq = getLatestBenchmarkDate(benchmarks.qqq);
+  return (
+    latestSpy === null ||
+    latestSpy < latestSnapshotDate ||
+    latestQqq === null ||
+    latestQqq < latestSnapshotDate
+  );
+}
+
 function fmtPctAxis(v: number): string {
-  const rounded = Math.round(v * 10) / 10;
+  const rounded = Math.round(v * 100) / 100;
   const normalized = Object.is(rounded, -0) ? 0 : rounded;
   return `${normalized > 0 ? '+' : ''}${normalized}%`;
 }
@@ -409,6 +429,7 @@ function SeriesTogglePill({
       onClick={onClick}
       disabled={disabled}
       title={title}
+      aria-pressed={active}
       className={cn(
         'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[10px] font-bold uppercase tracking-widest transition-all select-none',
         disabled && 'opacity-40 cursor-not-allowed',
@@ -448,8 +469,14 @@ export default function PortfolioPerformanceChart({
   const [benchmarksLoading, setBenchmarksLoading] = useState(false);
   const [benchmarksError, setBenchmarksError] = useState(false);
   const [benchmarkRetry, setBenchmarkRetry] = useState(0);
+  const forcedRefreshKeysRef = useRef<Set<string>>(new Set());
+  const handledRetryRef = useRef(0);
 
   const hasMultipleSnapshots = snapshots.length >= 2;
+  const latestSnapshotDate = useMemo(() => {
+    if (snapshots.length === 0) return null;
+    return snapshots.reduce((max, s) => (s.date > max ? s.date : max), snapshots[0].date);
+  }, [snapshots]);
 
   useEffect(() => {
     if (!hasMultipleSnapshots) {
@@ -459,29 +486,49 @@ export default function PortfolioPerformanceChart({
     }
 
     let cancelled = false;
+    const isManualRetry = benchmarkRetry > handledRetryRef.current;
     setBenchmarksLoading(true);
     setBenchmarksError(false);
 
-    fetchBenchmarks(range)
-      .then((res) => {
+    (async () => {
+      try {
+        let res = await fetchBenchmarks(range, { forceRefresh: isManualRetry });
         if (cancelled) return;
+
+        if (latestSnapshotDate && isManualRetry) {
+          forcedRefreshKeysRef.current.add(`${range}:${latestSnapshotDate}`);
+        } else if (
+          !isManualRetry &&
+          latestSnapshotDate &&
+          isBenchmarksBehindSnapshot(res, latestSnapshotDate)
+        ) {
+          const refreshKey = `${range}:${latestSnapshotDate}`;
+          if (!forcedRefreshKeysRef.current.has(refreshKey)) {
+            forcedRefreshKeysRef.current.add(refreshKey);
+            res = await fetchBenchmarks(range, { forceRefresh: true });
+            if (cancelled) return;
+          }
+        }
+
+        handledRetryRef.current = benchmarkRetry;
         setBenchmarksState({
           range,
           data: { spy: res.spy, qqq: res.qqq },
         });
         setBenchmarksLoading(false);
-      })
-      .catch(() => {
+      } catch {
         if (cancelled) return;
+        handledRetryRef.current = benchmarkRetry;
         setBenchmarksState(null);
         setBenchmarksError(true);
         setBenchmarksLoading(false);
-      });
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [range, hasMultipleSnapshots, benchmarkRetry]);
+  }, [range, hasMultipleSnapshots, latestSnapshotDate, benchmarkRetry]);
 
   const activeBenchmarks = benchmarksState?.range === range ? benchmarksState.data : null;
 
@@ -694,6 +741,7 @@ export default function PortfolioPerformanceChart({
               <button
                 key={opt.id}
                 type="button"
+                aria-pressed={mode === opt.id}
                 onClick={() => setMode(opt.id)}
                 className={cn(
                   'px-3 py-1 rounded-md text-[10px] font-bold uppercase tracking-widest transition-all',
@@ -711,6 +759,7 @@ export default function PortfolioPerformanceChart({
               <button
                 key={r}
                 type="button"
+                aria-pressed={range === r}
                 onClick={() => setRange(r)}
                 className={cn(
                   'px-2 sm:px-3 py-1 rounded-md text-[10px] font-bold uppercase tracking-widest transition-all',
@@ -885,7 +934,7 @@ export default function PortfolioPerformanceChart({
       ) : (
         <div className="w-full min-h-[280px]">
           <ResponsiveContainer width="100%" height={280}>
-            <ComposedChart data={points} margin={{ top: 10, right: 12, bottom: 4, left: 0 }}>
+            <ComposedChart data={points} margin={{ top: 10, right: 24, bottom: 4, left: 0 }}>
               <defs>
                 <linearGradient id="portfolioValueGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={COLOR_PORTFOLIO} stopOpacity={0.25} />

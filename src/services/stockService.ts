@@ -102,15 +102,48 @@ export async function fetchStockChart(ticker: string, range: string, interval: s
   return res.json();
 }
 
-const benchmarksCache = new Map<BenchmarkRange, BenchmarksResponse>();
+const BENCHMARKS_CACHE_TTL_MS = 5 * 60 * 1000;
 
-export async function fetchBenchmarks(range: BenchmarkRange): Promise<BenchmarksResponse> {
-  const cached = benchmarksCache.get(range);
-  if (cached) return cached;
+interface BenchmarksCacheEntry {
+  data: BenchmarksResponse;
+  fetchedAt: number;
+}
 
-  const res = await fetch(`/api/market/benchmarks?range=${encodeURIComponent(range)}`);
-  if (!res.ok) throw new Error('Failed to fetch benchmark data');
-  const data = (await res.json()) as BenchmarksResponse;
-  benchmarksCache.set(range, data);
-  return data;
+const benchmarksCache = new Map<BenchmarkRange, BenchmarksCacheEntry>();
+const benchmarksInFlight = new Map<BenchmarkRange, Promise<BenchmarksResponse>>();
+
+export async function fetchBenchmarks(
+  range: BenchmarkRange,
+  options?: { forceRefresh?: boolean },
+): Promise<BenchmarksResponse> {
+  const forceRefresh = options?.forceRefresh === true;
+  if (!forceRefresh) {
+    const cached = benchmarksCache.get(range);
+    if (cached && Date.now() - cached.fetchedAt < BENCHMARKS_CACHE_TTL_MS) {
+      return cached.data;
+    }
+  }
+
+  const inFlight = benchmarksInFlight.get(range);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const request = (async () => {
+    const res = await fetch(
+      `/api/market/benchmarks?range=${encodeURIComponent(range)}`,
+      forceRefresh ? { cache: 'no-store' } : undefined,
+    );
+    if (!res.ok) throw new Error('Failed to fetch benchmark data');
+    const data = (await res.json()) as BenchmarksResponse;
+    benchmarksCache.set(range, { data, fetchedAt: Date.now() });
+    return data;
+  })().finally(() => {
+    if (benchmarksInFlight.get(range) === request) {
+      benchmarksInFlight.delete(range);
+    }
+  });
+
+  benchmarksInFlight.set(range, request);
+  return request;
 }

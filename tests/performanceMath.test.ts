@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPerformanceSeries } from '../src/lib/performanceMath.ts';
+import { buildPerformanceSeries, getWindowCutoffDate } from '../src/lib/performanceMath.ts';
 import type { PortfolioSnapshot } from '../src/types.ts';
 
 function snap(date: string, totalValue: number, dailyReturn: number, trades: PortfolioSnapshot['trades'] = []): PortfolioSnapshot {
@@ -126,4 +126,23 @@ test('returns empty series when all snapshots fall before range cutoff', () => {
   assert.equal(res.points.length, 0);
   assert.equal(res.summary.recordedDays, 0);
   assert.equal(res.summary.anchorDate, null);
+});
+
+test('getWindowCutoffDate and YTD anchor use America/New_York date across UTC midnight boundary', () => {
+  // 2027-01-01T02:00:00Z is 2026-12-31 21:00 EST in America/New_York
+  const now = new Date('2027-01-01T02:00:00Z');
+  assert.equal(getWindowCutoffDate('YTD', now), '2026-01-01');
+  assert.equal(getWindowCutoffDate('1M', now), '2026-12-01');
+
+  const snapshots = [
+    snap('2025-12-31', 900, 0),
+    snap('2026-01-01', 1000, 0),
+    snap('2026-12-31', 1200, 0.2),
+  ];
+  const { points, summary } = buildPerformanceSeries(snapshots, null, 'YTD', now);
+  assert.equal(points.length, 2);
+  assert.equal(points[0].date, '2026-01-01');
+  assert.equal(points[1].date, '2026-12-31');
+  assert.equal(summary.anchorDate, '2026-01-01');
+  assert.ok(Math.abs(summary.periodReturnPct - 20) < 1e-6);
 });

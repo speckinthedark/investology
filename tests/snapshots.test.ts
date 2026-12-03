@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { Firestore } from 'firebase-admin/firestore';
 import {
   formatNewYorkDate,
   resolveLatestTradingDate,
   computeSplitFactorFromEvents,
   captureUserSnapshot,
   runDailySnapshotCron,
+  normalizeSnaptradePositions,
+  createProductionSnapshotDeps,
   type SnapshotDeps,
 } from '../server/snapshots.ts';
 import type { PortfolioSnapshot } from '../src/types.ts';
@@ -355,4 +358,95 @@ test('computeSplitFactorFromEvents includes splits strictly in (prevDate, target
     '2026-12-03',
   );
   assert.equal(factor, 10);
+});
+
+test('normalizeSnaptradePositions normalizes slash-containing symbols to hyphens and aggregates across accounts', () => {
+  const holdings = normalizeSnaptradePositions([
+    [
+      { symbol: { symbol: { raw_symbol: ' brk/b ' } }, units: 2, average_purchase_price: 400 },
+      { symbol: { symbol: { symbol: 'BF/B' } }, units: 5, price: 42 },
+    ],
+    [
+      { symbol: { symbol: { raw_symbol: 'BRK-B' } }, units: 3, average_purchase_price: 450 },
+    ],
+  ]);
+
+  assert.deepEqual(holdings, [
+    { ticker: 'BRK-B', shares: 5, averagePrice: 430 },
+    { ticker: 'BF-B', shares: 5, averagePrice: 42 },
+  ]);
+});
+
+test('replaceHoldings sanitizes slash-containing Firestore doc IDs and prunes stale docs cleanly', async () => {
+  const store = new Map<string, { ticker: string; shares: number; averagePrice: number }>([
+    ['BRK-B', { ticker: 'BRK-B', shares: 1, averagePrice: 390 }],
+    ['OLD', { ticker: 'OLD', shares: 10, averagePrice: 50 }],
+  ]);
+  const operations: string[] = [];
+
+  const fakeHoldingsCol = {
+    async get() {
+      return {
+        docs: Array.from(store.entries()).map(([id, value]) => ({
+          id,
+          ref: { id },
+          data: () => value,
+        })),
+      };
+    },
+    doc(id: string) {
+      if (id.includes('/')) {
+        throw new Error(`Invalid Firestore document ID containing "/": ${id}`);
+      }
+      return { id };
+    },
+  };
+
+  const fakeDb = {
+    collection(name: string) {
+      assert.equal(name, 'users');
+      return {
+        doc(uid: string) {
+          assert.equal(uid, 'u1');
+          return {
+            collection(sub: string) {
+              assert.equal(sub, 'holdings');
+              return fakeHoldingsCol;
+            },
+          };
+        },
+      };
+    },
+    batch() {
+      const pending: Array<() => void> = [];
+      return {
+        delete(ref: { id: string }) {
+          pending.push(() => {
+            operations.push(`delete:${ref.id}`);
+            store.delete(ref.id);
+          });
+        },
+        set(ref: { id: string }, data: { ticker: string; shares: number; averagePrice: number }) {
+          pending.push(() => {
+            operations.push(`set:${ref.id}`);
+            store.set(ref.id, data);
+          });
+        },
+        async commit() {
+          for (const fn of pending) fn();
+        },
+      };
+    },
+  } as unknown as Firestore;
+
+  const deps = createProductionSnapshotDeps(fakeDb);
+  await deps.replaceHoldings('u1', [
+    { ticker: 'BRK/B', shares: 4, averagePrice: 420 },
+    { ticker: 'AAPL', shares: 10, averagePrice: 200 },
+  ]);
+
+  assert.deepEqual(operations, ['delete:OLD', 'set:BRK-B', 'set:AAPL']);
+  assert.deepEqual(Array.from(store.keys()).sort(), ['AAPL', 'BRK-B']);
+  assert.equal(store.get('BRK-B')?.shares, 4);
+  assert.equal(store.get('OLD'), undefined);
 });

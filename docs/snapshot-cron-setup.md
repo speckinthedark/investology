@@ -92,7 +92,7 @@ firebase deploy --only firestore:rules --project gen-lang-client-0610398133
 
 ## 5. Local Development Setup & Manual Testing
 
-If GCP credentials are not present locally, `getAdminServices()` returns `null` so the app still boots for frontend/research work, while snapshot endpoints return `503`. To enable Firestore Admin writes locally:
+If project configuration (`FIREBASE_PROJECT_ID` or `firebase-applet-config.json`) is missing or Admin SDK initialization fails, `getAdminServices()` returns `null` so the app still boots for frontend/research work while snapshot endpoints return `503`. When project configuration is present (such as the repo's `firebase-applet-config.json`) but local GCP Application Default Credentials (ADC) are missing, the server still boots and snapshot API calls fail at runtime with HTTP `500` (credential error) when accessing Firestore. To enable Firestore Admin writes locally:
 
 ### Option A: Application Default Credentials (recommended)
 

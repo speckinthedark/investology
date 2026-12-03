@@ -319,6 +319,55 @@ function addUtcDays(dateStr: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
+export interface RawSnaptradePosition {
+  symbol?: { symbol?: { symbol?: string; raw_symbol?: string } };
+  units?: number | null;
+  average_purchase_price?: number | null;
+  price?: number | null;
+}
+
+/**
+ * Normalizes SnapTrade position symbols (`BRK/B` -> `BRK-B`) and aggregates
+ * share counts and weighted-average cost basis across accounts.
+ */
+export function normalizeSnaptradePositions(
+  positionsByAccount: RawSnaptradePosition[][],
+): Holding[] {
+  const positionMap = new Map<string, { shares: number; weightedCost: number }>();
+
+  for (const positions of positionsByAccount) {
+    for (const pos of positions) {
+      const ticker = (pos.symbol?.symbol?.raw_symbol ?? pos.symbol?.symbol?.symbol ?? '')
+        .trim()
+        .toUpperCase()
+        .replace(/\//g, '-');
+      if (!ticker || !pos.units || !Number.isFinite(pos.units) || pos.units <= 0) continue;
+      const rawPrice =
+        typeof pos.average_purchase_price === 'number' &&
+        Number.isFinite(pos.average_purchase_price) &&
+        pos.average_purchase_price > 0
+          ? pos.average_purchase_price
+          : typeof pos.price === 'number' && Number.isFinite(pos.price) && pos.price > 0
+            ? pos.price
+            : 0;
+
+      const existing = positionMap.get(ticker);
+      if (existing) {
+        existing.shares += pos.units;
+        existing.weightedCost += rawPrice * pos.units;
+      } else {
+        positionMap.set(ticker, { shares: pos.units, weightedCost: rawPrice * pos.units });
+      }
+    }
+  }
+
+  return Array.from(positionMap.entries()).map(([ticker, { shares, weightedCost }]) => ({
+    ticker,
+    shares,
+    averagePrice: weightedCost / shares,
+  }));
+}
+
 export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
   const yahooFinance = new YahooFinance();
 
@@ -343,14 +392,15 @@ export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
     async replaceHoldings(uid, holdings) {
       const holdingsCol = db.collection('users').doc(uid).collection('holdings');
       const existingSnap = await holdingsCol.get();
-      const nextByTicker = new Map<string, Holding>();
+      const nextByDocId = new Map<string, Holding>();
 
       for (const holding of holdings) {
         const ticker = holding.ticker?.trim().toUpperCase();
         if (!ticker || !Number.isFinite(holding.shares) || holding.shares <= 0) {
           continue;
         }
-        nextByTicker.set(ticker, {
+        const docId = ticker.replace(/\//g, '-');
+        nextByDocId.set(docId, {
           ticker,
           shares: holding.shares,
           averagePrice: Number.isFinite(holding.averagePrice) ? holding.averagePrice : 0,
@@ -359,12 +409,12 @@ export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
 
       const ops: Array<(batch: WriteBatch) => void> = [];
       for (const existingDoc of existingSnap.docs) {
-        if (!nextByTicker.has(existingDoc.id)) {
+        if (!nextByDocId.has(existingDoc.id)) {
           ops.push((batch) => batch.delete(existingDoc.ref));
         }
       }
-      for (const [ticker, holding] of nextByTicker.entries()) {
-        ops.push((batch) => batch.set(holdingsCol.doc(ticker), holding));
+      for (const [docId, holding] of nextByDocId.entries()) {
+        ops.push((batch) => batch.set(holdingsCol.doc(docId), holding));
       }
 
       for (let i = 0; i < ops.length; i += 500) {
@@ -404,14 +454,7 @@ export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
       }
 
       const client = new Snaptrade({ clientId, consumerKey });
-      type RawPosition = {
-        symbol?: { symbol?: { symbol?: string; raw_symbol?: string } };
-        units?: number | null;
-        average_purchase_price?: number | null;
-        price?: number | null;
-      };
-
-      const positionMap = new Map<string, { shares: number; weightedCost: number }>();
+      const positionsByAccount: RawSnaptradePosition[][] = [];
 
       for (const account of accounts) {
         const response = await client.accountInformation.getUserAccountPositions({
@@ -419,36 +462,10 @@ export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
           userId: snaptradeUserId,
           userSecret,
         });
-        const positions = (response.data ?? []) as RawPosition[];
-        for (const pos of positions) {
-          const ticker = (pos.symbol?.symbol?.raw_symbol ?? pos.symbol?.symbol?.symbol ?? '')
-            .trim()
-            .toUpperCase();
-          if (!ticker || !pos.units || !Number.isFinite(pos.units) || pos.units <= 0) continue;
-          const rawPrice =
-            typeof pos.average_purchase_price === 'number' &&
-            Number.isFinite(pos.average_purchase_price) &&
-            pos.average_purchase_price > 0
-              ? pos.average_purchase_price
-              : typeof pos.price === 'number' && Number.isFinite(pos.price) && pos.price > 0
-                ? pos.price
-                : 0;
-
-          const existing = positionMap.get(ticker);
-          if (existing) {
-            existing.shares += pos.units;
-            existing.weightedCost += rawPrice * pos.units;
-          } else {
-            positionMap.set(ticker, { shares: pos.units, weightedCost: rawPrice * pos.units });
-          }
-        }
+        positionsByAccount.push((response.data ?? []) as RawSnaptradePosition[]);
       }
 
-      return Array.from(positionMap.entries()).map(([ticker, { shares, weightedCost }]) => ({
-        ticker,
-        shares,
-        averagePrice: weightedCost / shares,
-      }));
+      return normalizeSnaptradePositions(positionsByAccount);
     },
 
     async getSnapshotByDate(uid, date) {

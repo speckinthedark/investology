@@ -616,7 +616,7 @@ Write 2-3 sentences of professional analysis covering diversification, strengths
 
     try {
       const result = await runDailySnapshotCron(ctx.deps, {
-        force: Boolean(req.body?.force),
+        force: req.body?.force === true,
       });
       res.json(result);
     } catch (e) {
