@@ -63,6 +63,7 @@ export default function EarningsPrepTab({
   if (selectedTicker) {
     return (
       <TickerStoriesView
+        key={selectedTicker}
         ticker={selectedTicker}
         stories={stories.filter((s) => s.ticker === selectedTicker)}
         canAddStory={holdingTickers.has(selectedTicker)}
