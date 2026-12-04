@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, BrainCircuit } from 'lucide-react';
 import { Holding, StockDetail, StockInsights } from '../../types';
 import { fetchStockDetail, fetchStockInsights } from '../../services/stockService';
 import StockSearchBar from '../research/StockSearchBar';
@@ -16,11 +16,17 @@ interface Props {
   holdings: Holding[];
   initialTicker?: string | null;
   onTickerChange?: (ticker: string | null) => void;
+  onDeepDiveTicker?: (ticker: string) => void;
 }
 
 type Status = 'idle' | 'loading' | 'success' | 'error';
 
-export default function ResearchTab({ holdings, initialTicker, onTickerChange }: Props) {
+export default function ResearchTab({
+  holdings,
+  initialTicker,
+  onTickerChange,
+  onDeepDiveTicker,
+}: Props) {
   const [detail, setDetail] = useState<StockDetail | null>(null);
   const [insights, setInsights] = useState<StockInsights | null>(null);
   const [status, setStatus] = useState<Status>(() => (initialTicker?.trim() ? 'loading' : 'idle'));
@@ -150,13 +156,25 @@ export default function ResearchTab({ holdings, initialTicker, onTickerChange }:
       {status === 'success' && detail && (
         <div className="flex flex-col gap-4 lg:flex-1 lg:min-h-0">
           <div className="shrink-0">
-            <button
-              onClick={handleBack}
-              className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-zinc-500 hover:text-zinc-300 transition-colors mb-1"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Screeners
-            </button>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <button
+                onClick={handleBack}
+                className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-zinc-500 hover:text-zinc-300 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Screeners
+              </button>
+              {onDeepDiveTicker && (
+                <button
+                  type="button"
+                  onClick={() => onDeepDiveTicker(detail.ticker)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-bold uppercase tracking-widest text-violet-300 hover:bg-violet-500/25 hover:text-violet-200 transition-colors"
+                >
+                  <BrainCircuit className="w-3.5 h-3.5" />
+                  Value in Deep Dive
+                </button>
+              )}
+            </div>
             <StockHero detail={detail} />
           </div>
           {holding && (

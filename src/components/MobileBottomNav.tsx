@@ -1,15 +1,16 @@
-import { LayoutDashboard, ArrowUpDown, TrendingUp, Search, Link, Newspaper } from 'lucide-react';
+import { LayoutDashboard, ArrowUpDown, TrendingUp, BrainCircuit, Search, Link, Newspaper } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Tab } from './Sidebar';
 
 type DotStatus = 'connected' | 'error' | 'disconnected';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: React.ElementType }[] = [
-  { id: 'overview',     label: 'Overview',     icon: LayoutDashboard },
-  { id: 'transactions', label: 'Transactions', icon: ArrowUpDown },
-  { id: 'performance',  label: 'Performance',  icon: TrendingUp },
-  { id: 'research',     label: 'Research',     icon: Search },
-  { id: 'connections',  label: 'Connections',  icon: Link },
+  { id: 'overview',      label: 'Overview',      icon: LayoutDashboard },
+  { id: 'transactions',  label: 'Transactions',  icon: ArrowUpDown },
+  { id: 'performance',   label: 'Performance',   icon: TrendingUp },
+  { id: 'research',      label: 'Research',      icon: Search },
+  { id: 'deep-dive',     label: 'Deep Dive',     icon: BrainCircuit },
+  { id: 'connections',   label: 'Connections',   icon: Link },
   { id: 'earnings-prep', label: 'Earnings Prep', icon: Newspaper },
 ];
 
@@ -35,7 +36,7 @@ export default function MobileBottomNav({ activeTab, onTabChange, connectionStat
             key={id}
             onClick={() => onTabChange(id)}
             className={cn(
-              'flex flex-col items-center gap-1 px-3 py-1.5 shrink-0 transition-colors',
+              'flex flex-col items-center gap-1 px-2.5 py-1.5 shrink-0 transition-colors',
               isActive ? 'text-violet-400' : 'text-zinc-500',
             )}
           >
@@ -45,7 +46,7 @@ export default function MobileBottomNav({ activeTab, onTabChange, connectionStat
                 <span className={cn('absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full border border-zinc-900', dotColorClass)} />
               )}
             </div>
-            <span className="text-[9px] font-bold uppercase tracking-widest">{label}</span>
+            <span className="text-[9px] font-bold uppercase tracking-wider whitespace-nowrap">{label}</span>
           </button>
         );
       })}
