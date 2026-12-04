@@ -50,6 +50,7 @@ import {
   verifyCronSecret,
 } from './server/cronAuth.js';
 import { syncSnaptradeAccounts } from './server/snaptrade.js';
+import { fetchEarningsCalendar, normalizeValidTicker } from './server/earningsCalendar.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -816,6 +817,36 @@ Write 2-3 sentences of professional analysis covering diversification, strengths
     } catch (e) {
       console.error('Benchmarks error:', e);
       res.status(500).json({ error: 'Failed to fetch benchmark data' });
+    }
+  });
+
+  // --- Portfolio / watchlist earnings calendar ---
+  app.post('/api/earnings/calendar', async (req, res) => {
+    const rawTickers = req.body?.tickers;
+    if (!Array.isArray(rawTickers)) {
+      return res.status(400).json({ error: 'tickers array is required' });
+    }
+
+    const uniqueTickers: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawTickers) {
+      const normalized = normalizeValidTicker(item);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      uniqueTickers.push(normalized);
+      if (uniqueTickers.length >= 50) break;
+    }
+
+    if (uniqueTickers.length === 0) {
+      return res.json({ entries: {} });
+    }
+
+    try {
+      const entries = await fetchEarningsCalendar(uniqueTickers);
+      res.json({ entries });
+    } catch (e) {
+      console.error('Earnings calendar error:', e);
+      res.status(500).json({ error: 'Failed to fetch earnings calendar' });
     }
   });
 

@@ -258,6 +258,7 @@ export interface EarningsMetric {
   metric: string;
   baseline: string;
   whatToWatch: string;
+  rejectSignal?: string;
   why: string;
 }
 
@@ -278,6 +279,72 @@ export type SaveStoryInput = {
   question: string;
   metrics: EarningsMetric[];
 };
+
+export type LetterGrade =
+  | 'F'
+  | 'D-'
+  | 'D'
+  | 'D+'
+  | 'C-'
+  | 'C'
+  | 'C+'
+  | 'B-'
+  | 'B'
+  | 'B+'
+  | 'A-'
+  | 'A'
+  | 'A+';
+
+export type EarningsVerdict = 'buy-more' | 'hold' | 'trim' | 'sell';
+
+export interface EarningsThesis {
+  ticker: string;
+  thesis: string;
+  updatedAt: string;
+}
+
+export interface StoryScoreEntry {
+  storyId: string;
+  storyTitle: string;
+  grade: LetterGrade;
+  notes: string;
+}
+
+export interface EarningsScorecard {
+  id: string;
+  ticker: string;
+  quarter: string;
+  earningsDate?: string | null;
+  storyScores: StoryScoreEntry[];
+  overallGrade: LetterGrade;
+  overallGradeManual: boolean;
+  verdict: EarningsVerdict;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SaveScorecardInput = Omit<EarningsScorecard, 'id' | 'createdAt' | 'updatedAt'>;
+
+export interface QuarterlySurprise {
+  period: string;
+  quarterDate: string | null;
+  epsActual: number | null;
+  epsEstimate: number | null;
+  surprisePercent: number | null;
+}
+
+export interface EarningsCalendarEntry {
+  ticker: string;
+  companyName: string;
+  earningsDate: string | null;
+  earningsDateEnd: string | null;
+  isEstimate: boolean;
+  epsEstimate: number | null;
+  revenueEstimate: number | null;
+  currency: string;
+  recentSurprises: QuarterlySurprise[];
+}
 
 export interface SnapshotTrade {
   ticker: string;

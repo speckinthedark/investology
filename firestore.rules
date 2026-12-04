@@ -37,6 +37,21 @@ service cloud.firestore {
     //   - createdAt: string (required)
     //   - updatedAt: string (required)
     //
+    // Collection: /users/{uid}/earningsTheses/{ticker}
+    // Fields:
+    //   - ticker: string (required)
+    //   - thesis: string (required)
+    //   - updatedAt: string (required)
+    //
+    // Collection: /users/{uid}/earningsScorecards/{scorecardId}
+    // Fields:
+    //   - ticker: string (required)
+    //   - quarter: string (required)
+    //   - storyScores: list (required)
+    //   - overallGrade: string (required)
+    //   - verdict: string (required)
+    //   - updatedAt: string (required)
+    //
     // Collection: /users/{uid}/valuations/{ticker}
     // Fields:
     //   - ticker: string (required)
@@ -92,6 +107,24 @@ service cloud.firestore {
              data.updatedAt is string;
     }
 
+    function isValidEarningsThesis(data) {
+      return data.keys().hasAll(['ticker', 'thesis', 'updatedAt']) &&
+             data.ticker is string &&
+             data.thesis is string &&
+             data.updatedAt is string;
+    }
+
+    function isValidEarningsScorecard(data) {
+      return data.keys().hasAll(['ticker', 'quarter', 'storyScores', 'overallGrade', 'verdict', 'updatedAt']) &&
+             data.ticker is string &&
+             data.quarter is string &&
+             data.storyScores is list &&
+             data.overallGrade is string &&
+             data.verdict is string &&
+             data.verdict in ['buy-more', 'hold', 'trim', 'sell'] &&
+             data.updatedAt is string;
+    }
+
     function isValidValuation(data) {
       return data.keys().hasAll(['ticker', 'scenarios', 'exitMultiples', 'updatedAt']) &&
              data.ticker is string &&
@@ -123,6 +156,20 @@ service cloud.firestore {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && isValidEarningsStory(request.resource.data);
         allow update: if isOwner(uid) && isValidEarningsStory(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /earningsTheses/{ticker} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidEarningsThesis(request.resource.data);
+        allow update: if isOwner(uid) && isValidEarningsThesis(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /earningsScorecards/{scorecardId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidEarningsScorecard(request.resource.data);
+        allow update: if isOwner(uid) && isValidEarningsScorecard(request.resource.data);
         allow delete: if isOwner(uid);
       }
 

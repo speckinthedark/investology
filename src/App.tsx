@@ -7,6 +7,7 @@ import { Toaster, toast } from 'sonner';
 import { useAuth } from './hooks/useAuth';
 import { usePortfolio } from './hooks/usePortfolio';
 import { useEarningsStories } from './hooks/useEarningsStories';
+import { useEarningsPrep } from './hooks/useEarningsPrep';
 import { useSnapshots } from './hooks/useSnapshots';
 import { useValuations } from './hooks/useValuations';
 import { fetchStockData, fetchSP500YTD, fetchFXRates } from './services/stockService';
@@ -730,6 +731,7 @@ function AppShell({
 }: AppShellProps) {
   const { cycleCurrency } = useCurrency();
   const { valuations, saveValuation, deleteValuation } = useValuations(user);
+  const { theses, scorecards, saveThesis, saveScorecard, deleteScorecard } = useEarningsPrep(user);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
   // Registered inside AppShell so signed-out LoginPage never mounts the listener or palette
@@ -887,10 +889,17 @@ function AppShell({
                   <EarningsPrepTab
                     holdings={holdings}
                     stories={stories}
+                    theses={theses}
+                    scorecards={scorecards}
                     onSaveStory={onSaveStory}
                     onDeleteStory={onDeleteStory}
+                    onSaveThesis={saveThesis}
+                    onSaveScorecard={saveScorecard}
+                    onDeleteScorecard={deleteScorecard}
                     initialTicker={activeTab === 'earnings-prep' ? routeTicker : null}
                     onTickerChange={(ticker) => onNavigate('earnings-prep', ticker)}
+                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
+                    onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
                   />
                 )}
               </motion.div>
