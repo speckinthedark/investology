@@ -175,7 +175,11 @@ export default function ResearchTab({
       ? ((savedFairValue - detail.price) / detail.price) * 100
       : null;
   const yearsCount = detail
-    ? detail.annualRevenue.length || detail.annualNetIncome.length || detail.annualFreeCashFlow.length
+    ? Math.max(
+        detail.annualRevenue.length,
+        detail.annualNetIncome.length,
+        detail.annualFreeCashFlow.length,
+      )
     : 0;
 
   return (

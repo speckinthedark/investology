@@ -143,12 +143,15 @@ export default function StockStatsTable({ detail, insights }: Props) {
   let fcfYield: number | null = null;
   if (marketCapValid && !detail.currencyMismatch) {
     const annualFcfList = detail.annualFreeCashFlow ?? [];
-    if (annualFcfList.length > 0) {
-      const latestAnnualFcf = annualFcfList[annualFcfList.length - 1]?.value;
-      if (typeof latestAnnualFcf === 'number' && Number.isFinite(latestAnnualFcf)) {
-        fcfYield = (latestAnnualFcf / detail.marketCap!) * 100;
-      }
-    } else if (typeof detail.freeCashflow === 'number' && Number.isFinite(detail.freeCashflow)) {
+    const latestAnnualFcf =
+      annualFcfList.length > 0 ? annualFcfList[annualFcfList.length - 1]?.value : null;
+    if (typeof latestAnnualFcf === 'number' && Number.isFinite(latestAnnualFcf)) {
+      fcfYield = (latestAnnualFcf / detail.marketCap!) * 100;
+    } else if (
+      !detail.currencyConvertedFrom &&
+      typeof detail.freeCashflow === 'number' &&
+      Number.isFinite(detail.freeCashflow)
+    ) {
       fcfYield = (detail.freeCashflow / detail.marketCap!) * 100;
     }
   }

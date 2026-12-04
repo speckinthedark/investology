@@ -80,23 +80,30 @@ function FinancialsTooltip({
   if (!active || !payload?.length) return null;
 
   const row = payload[0]?.payload?.__row;
+  const validEntries: { metric: ChartMetricDef; rawValue: number }[] = [];
+
+  for (const entry of payload) {
+    const key = String(entry.dataKey ?? '');
+    const metric = metrics.find((m) => m.key === key);
+    if (!metric) continue;
+
+    const rawValue =
+      row != null
+        ? row.values[metric.key]
+        : typeof entry.value === 'number'
+          ? entry.value
+          : null;
+    if (rawValue == null || !Number.isFinite(rawValue)) continue;
+
+    validEntries.push({ metric, rawValue });
+  }
+
+  if (validEntries.length === 0) return null;
 
   return (
     <div className="bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs shadow-xl min-w-[180px]">
       <div className="font-bold text-white mb-1.5 tabular-nums">{label}</div>
-      {payload.map((entry) => {
-        const key = String(entry.dataKey ?? '');
-        const metric = metrics.find((m) => m.key === key);
-        if (!metric) return null;
-
-        const rawValue =
-          row != null
-            ? row.values[metric.key]
-            : typeof entry.value === 'number'
-              ? entry.value
-              : null;
-        if (rawValue == null || !Number.isFinite(rawValue)) return null;
-
+      {validEntries.map(({ metric, rawValue }) => {
         const yoyDelta = row?.yoy[metric.key] ?? null;
         const formattedVal = formatMetricValue(
           rawValue,
@@ -422,7 +429,8 @@ export default function FinancialsChart({ detail }: Props) {
               );
             })}
           </div>
-          {statementCurrency !== 'USD' && tab !== 'margins' && (
+          {statementCurrency !== 'USD' &&
+            (chartUnit === 'currency' || chartUnit === 'eps') && (
             <span
               className={cn(
                 'text-[10px] font-bold uppercase tracking-widest',
@@ -437,9 +445,16 @@ export default function FinancialsChart({ detail }: Props) {
         <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-800 bg-zinc-950/40 text-[10px] font-bold uppercase tracking-widest text-zinc-500">
           <span>
             {TAB_ITEMS.find((t) => t.key === tab)?.label} ·{' '}
-            {period === 'annual' ? 'Annual' : 'Quarterly'} ({rows.length})
+            {period === 'annual' ? 'Annual' : 'Quarterly'}{' '}
+            <span className="tabular-nums">({rows.length})</span>
           </span>
-          <span className={detail.currencyMismatch ? 'text-amber-400' : 'text-zinc-500'}>
+          <span
+            className={
+              detail.currencyMismatch && tab !== 'margins'
+                ? 'text-amber-400'
+                : 'text-zinc-500'
+            }
+          >
             {tab === 'margins'
               ? 'Values in % · YoY in pp'
               : `Currency: ${statementCurrency} · YoY Change`}
