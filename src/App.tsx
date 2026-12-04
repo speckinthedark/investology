@@ -1,13 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { User } from 'firebase/auth';
 import { AnimatePresence, motion } from 'framer-motion';
-import { RefreshCw, BrainCircuit, Eye, EyeOff } from 'lucide-react';
+import { RefreshCw, Eye, EyeOff } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 
 import { useAuth } from './hooks/useAuth';
 import { usePortfolio } from './hooks/usePortfolio';
 import { useEarningsStories } from './hooks/useEarningsStories';
 import { useSnapshots } from './hooks/useSnapshots';
+import { useValuations } from './hooks/useValuations';
 import { fetchStockData, fetchSP500YTD, fetchFXRates } from './services/stockService';
 
 import LoginPage from './components/LoginPage';
@@ -26,6 +27,7 @@ import OverviewTab from './components/tabs/OverviewTab';
 import TransactionsTab from './components/tabs/TransactionsTab';
 import PerformanceTab from './components/tabs/PerformanceTab';
 import ResearchTab from './components/tabs/ResearchTab';
+import DeepDiveTab from './components/tabs/DeepDiveTab';
 import ConnectionsTab from './components/tabs/ConnectionsTab';
 import EarningsPrepTab from './components/tabs/EarningsPrepTab';
 import { useSnaptrade } from './hooks/useSnaptrade';
@@ -327,7 +329,7 @@ export default function App() {
 
   const navigate = useCallback((nextTab: Tab, nextTicker: string | null = null, replace = false) => {
     const normalizedTicker =
-      nextTab === 'research' || nextTab === 'earnings-prep'
+      nextTab === 'research' || nextTab === 'earnings-prep' || nextTab === 'deep-dive'
         ? (nextTicker?.trim().toUpperCase() || null)
         : null;
     setActiveTab(nextTab);
@@ -727,6 +729,7 @@ function AppShell({
   onSetShowImportGuide,
 }: AppShellProps) {
   const { cycleCurrency } = useCurrency();
+  const { valuations, saveValuation, deleteValuation } = useValuations(user);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
   // Registered inside AppShell so signed-out LoginPage never mounts the listener or palette
@@ -843,39 +846,23 @@ function AppShell({
                   />
                 )}
                 {activeTab === 'deep-dive' && (
-                  <div className="flex flex-col items-center justify-center h-full gap-8 text-center px-8 select-none">
-                    <div className="relative">
-                      <div className="w-20 h-20 rounded-3xl bg-zinc-800/80 border border-zinc-700/50 flex items-center justify-center">
-                        <BrainCircuit className="w-9 h-9 text-zinc-600" />
-                      </div>
-                      <div className="absolute -top-1.5 -right-1.5 text-[8px] font-black uppercase tracking-widest text-zinc-400 bg-zinc-800 border border-zinc-700 px-1.5 py-0.5 rounded-full">
-                        Soon
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-3 max-w-sm">
-                      <h2 className="text-2xl font-black text-zinc-300 tracking-tight">
-                        Deep Dive is on its way.
-                      </h2>
-                      <p className="text-sm text-zinc-500 leading-relaxed">
-                        DCF models, earnings call summaries, scenario analysis, and AI-powered stock breakdowns.
-                        The toolkit serious investors actually need — being built right now.
-                      </p>
-                    </div>
-                    <div className="flex flex-col gap-2 items-center">
-                      {['Discounted Cash Flow models', 'Earnings call AI summaries', 'Bear / base / bull scenario builder', 'Comparable company analysis'].map((feature) => (
-                        <div key={feature} className="flex items-center gap-2 text-xs text-zinc-600">
-                          <div className="w-1 h-1 rounded-full bg-zinc-700" />
-                          {feature}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <DeepDiveTab
+                    holdings={holdings}
+                    stockPrices={stockPrices}
+                    valuations={valuations}
+                    onSaveValuation={saveValuation}
+                    onDeleteValuation={deleteValuation}
+                    initialTicker={activeTab === 'deep-dive' ? routeTicker : null}
+                    onTickerChange={(ticker) => onNavigate('deep-dive', ticker)}
+                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
+                  />
                 )}
                 {activeTab === 'research' && (
                   <ResearchTab
                     holdings={holdings}
                     initialTicker={activeTab === 'research' ? routeTicker : null}
                     onTickerChange={(ticker) => onNavigate('research', ticker)}
+                    onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
                   />
                 )}
                 {activeTab === 'connections' && (
@@ -958,6 +945,7 @@ function AppShell({
           hasSnaptradeAccounts={snaptrade.accounts.length > 0}
           onNavigateTab={(tab) => onNavigate(tab, null)}
           onResearchTicker={(ticker) => onNavigate('research', ticker)}
+          onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
           onEarningsTicker={(ticker) => onNavigate('earnings-prep', ticker)}
           onTogglePrivacy={onTogglePrivacy}
           onCycleCurrency={cycleCurrency}
