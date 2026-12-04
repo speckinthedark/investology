@@ -51,3 +51,24 @@ test('guards non-finite amounts to 0 and uses ASCII minus when unsigned', () => 
   assert.equal(formatCurrencyValue(-250, 'USD', fx), '-$250.00');
   assert.equal(formatCurrencyValue(-125000, 'USD', fx, { compact: true }), '-$125k');
 });
+
+test('readStoredCurrency and writeStoredCurrency use stockpulse_currency storage key', () => {
+  const store = new Map<string, string>();
+  const getKeys: string[] = [];
+  const setCalls: Array<[string, string]> = [];
+  const mockStorage = {
+    getItem: (key: string) => {
+      getKeys.push(key);
+      return store.get(key) ?? null;
+    },
+    setItem: (key: string, value: string) => {
+      setCalls.push([key, value]);
+      store.set(key, value);
+    },
+  };
+
+  writeStoredCurrency('INR', mockStorage);
+  assert.deepEqual(setCalls, [['stockpulse_currency', 'INR']]);
+  assert.equal(readStoredCurrency(mockStorage), 'INR');
+  assert.deepEqual(getKeys, ['stockpulse_currency']);
+});

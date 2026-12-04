@@ -18,7 +18,7 @@ export type CurrencyMeta = {
   locale: string | undefined;
 };
 
-const CURRENCY_STORAGE_KEY = 'investology_currency';
+const CURRENCY_STORAGE_KEY = 'stockpulse_currency';
 
 function isValidRate(rate: number | null | undefined): rate is number {
   return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
