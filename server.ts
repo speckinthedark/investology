@@ -15,8 +15,24 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 
 dotenv.config();
 
 import { runPortfolioReport, runChat, createChatSession } from './agents/index.js';
-import type { BenchmarksResponse, Holding } from './src/types.js';
+import type {
+  BenchmarksResponse,
+  DeepDiveFundamentals,
+  FinancialPeriod,
+  Holding,
+} from './src/types.js';
 import { getAdminServices, type AdminServices } from './server/firebaseAdmin.js';
+import {
+  computeHistoricalAnchors,
+  createProductionFundamentalsDeps,
+  getOrFetchStoredFundamentals,
+  normalizeFundamentalsCurrency,
+  pickQuarterlyCashFlowPeriods,
+  resolveLatestBalanceSheet,
+  runDailyFundamentalsRefresh,
+  storedToStockDetailPeriods,
+  type ProductionFundamentalsDeps,
+} from './server/fundamentals.js';
 import {
   captureUserSnapshot,
   createProductionSnapshotDeps,
@@ -121,14 +137,36 @@ async function startServer() {
 
   app.use(express.json());
 
+  let cachedFundamentalsDeps: ProductionFundamentalsDeps | null = null;
+  function getFundamentalsDeps(): ProductionFundamentalsDeps {
+    if (!cachedFundamentalsDeps) {
+      const admin = getAdminServices();
+      cachedFundamentalsDeps = createProductionFundamentalsDeps(admin?.db ?? null);
+    }
+    return cachedFundamentalsDeps;
+  }
+
+  let cachedStrictFundamentalsDeps: ProductionFundamentalsDeps | null = null;
+  function getCronFundamentalsDeps(): ProductionFundamentalsDeps | null {
+    const admin = getAdminServices();
+    if (!admin) return null;
+    if (!cachedStrictFundamentalsDeps) {
+      cachedStrictFundamentalsDeps = createProductionFundamentalsDeps(admin.db, {
+        strictPersistence: true,
+      });
+    }
+    return cachedStrictFundamentalsDeps;
+  }
+
   // --- Rich stock detail for Research tab ---
   app.get('/api/stock/detail/:ticker', async (req, res) => {
     const ticker = (req.params.ticker as string).toUpperCase();
     try {
       const fifteenYearsAgo = new Date(Date.now() - 15 * 365 * 86400 * 1000).toISOString().split('T')[0];
       const fourYearsAgo    = new Date(Date.now() -  4 * 365 * 86400 * 1000).toISOString().split('T')[0];
+      const fundamentalsDeps = getFundamentalsDeps();
 
-      const [quote, summary, annualFTS, quarterlyFTS] = await Promise.all([
+      const [quote, summary, annualFTS, quarterlyFTS, storedFundamentals] = await Promise.all([
         yahooFinance.quote(ticker),
         yahooFinance.quoteSummary(ticker, {
           modules: ['assetProfile', 'summaryDetail', 'defaultKeyStatistics', 'financialData'] as any,
@@ -139,6 +177,7 @@ async function startServer() {
         (yahooFinance as any).fundamentalsTimeSeries(ticker, {
           period1: fourYearsAgo, type: 'quarterly', module: 'all',
         }).catch(() => []),
+        getOrFetchStoredFundamentals(fundamentalsDeps, ticker).catch(() => null),
       ]);
 
       const price = (quote as any).regularMarketPrice ?? null;
@@ -151,6 +190,36 @@ async function startServer() {
 
       const rawExchange = (quote as any).exchange ?? '';
       const exchange = EXCHANGE_MAP[rawExchange] ?? (quote as any).fullExchangeName ?? rawExchange;
+      const quoteCurrency = ((quote as any).currency || 'USD').trim().toUpperCase();
+      const marketCap = (quote as any).marketCap ?? detail.marketCap ?? null;
+
+      let storedPeriods: ReturnType<typeof storedToStockDetailPeriods> | null = null;
+      if (storedFundamentals) {
+        const reportedCurrency = (storedFundamentals.reportedCurrency || 'USD').trim().toUpperCase();
+        if (reportedCurrency !== quoteCurrency) {
+          const normalized = await normalizeFundamentalsCurrency(
+            storedFundamentals,
+            quoteCurrency,
+            marketCap,
+            price,
+            fundamentalsDeps.fetchFxRate,
+          );
+          if (!normalized.currencyMismatch) {
+            storedPeriods = storedToStockDetailPeriods({
+              ...storedFundamentals,
+              annuals: normalized.annuals,
+              quarterlies: normalized.quarterlies,
+            });
+          }
+        } else {
+          storedPeriods = storedToStockDetailPeriods(storedFundamentals);
+        }
+      }
+
+      const pickPeriods = (
+        primary: FinancialPeriod[] | undefined,
+        fallback: FinancialPeriod[],
+      ): FinancialPeriod[] => (primary && primary.length > 0 ? primary : fallback);
 
       res.json({
         ticker,
@@ -203,31 +272,31 @@ async function startServer() {
         quickRatio:       finData.quickRatio ?? null,
 
         // Annual — Income
-        annualRevenue:            buildFTSPeriods(annualFTS, 'totalRevenue', 'annual'),
-        annualGrossProfit:        buildFTSPeriods(annualFTS, 'grossProfit',  'annual'),
-        annualNetIncome:          buildFTSPeriods(annualFTS, 'netIncome',    'annual'),
+        annualRevenue:            pickPeriods(storedPeriods?.annualRevenue, buildFTSPeriods(annualFTS, 'totalRevenue', 'annual')),
+        annualGrossProfit:        pickPeriods(storedPeriods?.annualGrossProfit, buildFTSPeriods(annualFTS, 'grossProfit',  'annual')),
+        annualNetIncome:          pickPeriods(storedPeriods?.annualNetIncome, buildFTSPeriods(annualFTS, 'netIncome',    'annual')),
         // Annual — Balance Sheet
-        annualTotalAssets:        buildFTSPeriods(annualFTS, 'totalAssets',                         'annual'),
-        annualTotalLiabilities:   buildFTSPeriods(annualFTS, 'totalLiabilitiesNetMinorityInterest', 'annual'),
-        annualNetCash:            buildNetCashPeriods(annualFTS, 'annual'),
+        annualTotalAssets:        pickPeriods(storedPeriods?.annualTotalAssets, buildFTSPeriods(annualFTS, 'totalAssets',                         'annual')),
+        annualTotalLiabilities:   pickPeriods(storedPeriods?.annualTotalLiabilities, buildFTSPeriods(annualFTS, 'totalLiabilitiesNetMinorityInterest', 'annual')),
+        annualNetCash:            pickPeriods(storedPeriods?.annualNetCash, buildNetCashPeriods(annualFTS, 'annual')),
         // Annual — Cash Flow
-        annualOperatingCashFlow:  buildFTSPeriods(annualFTS, 'operatingCashFlow',  'annual'),
-        annualInvestingCashFlow:  buildFTSPeriods(annualFTS, 'investingCashFlow',  'annual'),
-        annualFinancingCashFlow:  buildFTSPeriods(annualFTS, 'financingCashFlow',  'annual'),
-        annualFreeCashFlow:       buildFTSPeriods(annualFTS, 'freeCashFlow',       'annual'),
+        annualOperatingCashFlow:  pickPeriods(storedPeriods?.annualOperatingCashFlow, buildFTSPeriods(annualFTS, 'operatingCashFlow',  'annual')),
+        annualInvestingCashFlow:  pickPeriods(storedPeriods?.annualInvestingCashFlow, buildFTSPeriods(annualFTS, 'investingCashFlow',  'annual')),
+        annualFinancingCashFlow:  pickPeriods(storedPeriods?.annualFinancingCashFlow, buildFTSPeriods(annualFTS, 'financingCashFlow',  'annual')),
+        annualFreeCashFlow:       pickPeriods(storedPeriods?.annualFreeCashFlow, buildFTSPeriods(annualFTS, 'freeCashFlow',       'annual')),
         // Quarterly — Income
-        quarterlyRevenue:           buildFTSPeriods(quarterlyFTS, 'totalRevenue', 'quarterly'),
-        quarterlyGrossProfit:       buildFTSPeriods(quarterlyFTS, 'grossProfit',  'quarterly'),
-        quarterlyNetIncome:         buildFTSPeriods(quarterlyFTS, 'netIncome',    'quarterly'),
+        quarterlyRevenue:           pickPeriods(storedPeriods?.quarterlyRevenue, buildFTSPeriods(quarterlyFTS, 'totalRevenue', 'quarterly')),
+        quarterlyGrossProfit:       pickPeriods(storedPeriods?.quarterlyGrossProfit, buildFTSPeriods(quarterlyFTS, 'grossProfit',  'quarterly')),
+        quarterlyNetIncome:         pickPeriods(storedPeriods?.quarterlyNetIncome, buildFTSPeriods(quarterlyFTS, 'netIncome',    'quarterly')),
         // Quarterly — Balance Sheet
-        quarterlyTotalAssets:       buildFTSPeriods(quarterlyFTS, 'totalAssets',                         'quarterly'),
-        quarterlyTotalLiabilities:  buildFTSPeriods(quarterlyFTS, 'totalLiabilitiesNetMinorityInterest', 'quarterly'),
-        quarterlyNetCash:           buildNetCashPeriods(quarterlyFTS, 'quarterly'),
+        quarterlyTotalAssets:       pickPeriods(storedPeriods?.quarterlyTotalAssets, buildFTSPeriods(quarterlyFTS, 'totalAssets',                         'quarterly')),
+        quarterlyTotalLiabilities:  pickPeriods(storedPeriods?.quarterlyTotalLiabilities, buildFTSPeriods(quarterlyFTS, 'totalLiabilitiesNetMinorityInterest', 'quarterly')),
+        quarterlyNetCash:           pickPeriods(storedPeriods?.quarterlyNetCash, buildNetCashPeriods(quarterlyFTS, 'quarterly')),
         // Quarterly — Cash Flow
-        quarterlyOperatingCashFlow: buildFTSPeriods(quarterlyFTS, 'operatingCashFlow',  'quarterly'),
-        quarterlyInvestingCashFlow: buildFTSPeriods(quarterlyFTS, 'investingCashFlow',  'quarterly'),
-        quarterlyFinancingCashFlow: buildFTSPeriods(quarterlyFTS, 'financingCashFlow',  'quarterly'),
-        quarterlyFreeCashFlow:      buildFTSPeriods(quarterlyFTS, 'freeCashFlow',       'quarterly'),
+        quarterlyOperatingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyOperatingCashFlow, buildFTSPeriods(quarterlyFTS, 'operatingCashFlow',  'quarterly')),
+        quarterlyInvestingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyInvestingCashFlow, buildFTSPeriods(quarterlyFTS, 'investingCashFlow',  'quarterly')),
+        quarterlyFinancingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFinancingCashFlow, buildFTSPeriods(quarterlyFTS, 'financingCashFlow',  'quarterly')),
+        quarterlyFreeCashFlow:      pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFreeCashFlow, buildFTSPeriods(quarterlyFTS, 'freeCashFlow',       'quarterly')),
       });
     } catch (e) {
       console.error('Stock detail error:', e);
@@ -323,6 +392,107 @@ async function startServer() {
     } catch (e) {
       console.error('Chart error:', e);
       res.status(500).json({ error: 'Failed to fetch chart data' });
+    }
+  });
+
+  // --- Deep Dive fundamentals (Firestore-backed EDGAR -> FMP -> Yahoo + live Yahoo quote) ---
+  app.get('/api/fundamentals/:ticker', async (req, res) => {
+    const ticker = (req.params.ticker as string).trim().toUpperCase();
+    if (!ticker) {
+      return res.status(400).json({ error: 'Ticker is required' });
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    const deps = getFundamentalsDeps();
+
+    try {
+      const [stored, quote, summary] = await Promise.all([
+        getOrFetchStoredFundamentals(deps, ticker, { forceRefresh }),
+        yahooFinance.quote(ticker).catch(() => null),
+        yahooFinance
+          .quoteSummary(ticker, {
+            modules: ['assetProfile', 'defaultKeyStatistics'] as any,
+          })
+          .catch(() => null),
+      ]);
+
+      const rawPrice = (quote as any)?.regularMarketPrice;
+      if (typeof rawPrice !== 'number' || !Number.isFinite(rawPrice) || rawPrice <= 0) {
+        return res.status(404).json({ error: `Ticker not found: ${ticker}` });
+      }
+
+      if (!stored || stored.annuals.length === 0) {
+        return res.status(404).json({ error: `No fundamental history found for ${ticker}` });
+      }
+
+      const profile = (summary as any)?.assetProfile ?? {};
+      const keyStats = (summary as any)?.defaultKeyStatistics ?? {};
+
+      const quoteCurrency = ((quote as any)?.currency || 'USD').trim().toUpperCase();
+      const rawMarketCap = (quote as any)?.marketCap;
+      const marketCap =
+        typeof rawMarketCap === 'number' && Number.isFinite(rawMarketCap) && rawMarketCap > 0
+          ? rawMarketCap
+          : null;
+      const rawBeta = (quote as any)?.beta ?? keyStats.beta ?? null;
+      const beta = typeof rawBeta === 'number' && Number.isFinite(rawBeta) ? rawBeta : null;
+      const rawChangePercent = (quote as any)?.regularMarketChangePercent;
+      const changePercent =
+        typeof rawChangePercent === 'number' && Number.isFinite(rawChangePercent)
+          ? rawChangePercent
+          : 0;
+
+      const normalized = await normalizeFundamentalsCurrency(
+        stored,
+        quoteCurrency,
+        marketCap,
+        rawPrice,
+        deps.fetchFxRate,
+      );
+      const anchors = computeHistoricalAnchors(normalized.annuals);
+
+      const sortedAnnuals = [...normalized.annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
+
+      const fallbackShares =
+        typeof keyStats.sharesOutstanding === 'number' &&
+        Number.isFinite(keyStats.sharesOutstanding) &&
+        keyStats.sharesOutstanding > 0
+          ? keyStats.sharesOutstanding
+          : marketCap != null
+            ? marketCap / rawPrice
+            : 0;
+
+      const latestBalanceSheet = resolveLatestBalanceSheet(
+        sortedAnnuals,
+        normalized.dilutedShares ?? fallbackShares,
+      );
+
+      const payload: DeepDiveFundamentals = {
+        ticker,
+        name: (quote as any)?.longName ?? (quote as any)?.shortName ?? ticker,
+        sector: typeof profile.sector === 'string' && profile.sector ? profile.sector : null,
+        industry: typeof profile.industry === 'string' && profile.industry ? profile.industry : null,
+        currency: quoteCurrency,
+        reportedCurrency: (stored.reportedCurrency || 'USD').trim().toUpperCase(),
+        currencyConvertedFrom: normalized.currencyConvertedFrom,
+        currencyMismatch: normalized.currencyMismatch,
+        source: stored.source,
+        yearsAvailable: sortedAnnuals.length,
+        latestFilingDate: stored.latestFilingDate,
+        refreshedAt: stored.refreshedAt,
+        price: rawPrice,
+        changePercent,
+        marketCap,
+        beta,
+        latestBalanceSheet,
+        annuals: sortedAnnuals,
+        anchors,
+      };
+
+      res.json(payload);
+    } catch (e) {
+      console.error('Fundamentals error:', e instanceof Error ? e.message : e);
+      res.status(500).json({ error: 'Failed to fetch fundamentals' });
     }
   });
 
@@ -623,6 +793,31 @@ Write 2-3 sentences of professional analysis covering diversification, strengths
     } catch (e) {
       console.error('Daily snapshot cron error:', e);
       res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to run snapshot cron' });
+    }
+  });
+
+  // --- Daily filing-aware fundamentals refresh cron ---
+  app.post('/api/cron/fundamentals', async (req, res) => {
+    const authCheck = verifyCronSecret(req.headers.authorization, process.env.CRON_SECRET);
+    if (!authCheck.ok) {
+      return res.status(authCheck.status).json({ error: authCheck.error });
+    }
+
+    const deps = getCronFundamentalsDeps();
+    if (!deps) {
+      return res.status(503).json({ error: 'Firebase Admin not configured' });
+    }
+
+    try {
+      const result = await runDailyFundamentalsRefresh(deps, {
+        force: req.body?.force === true,
+      });
+      res.json(result);
+    } catch (e) {
+      console.error('Daily fundamentals cron error:', e instanceof Error ? e.message : e);
+      res.status(500).json({
+        error: e instanceof Error ? e.message : 'Failed to run fundamentals refresh cron',
+      });
     }
   });
 

@@ -299,3 +299,131 @@ export interface BenchmarksResponse {
   spy: BenchmarkPoint[];
   qqq: BenchmarkPoint[];
 }
+
+export type FundamentalsSource = 'edgar' | 'fmp' | 'yahoo';
+
+export interface AnnualFinancials {
+  fiscalYear: number;
+  date: string;                         // "YYYY-MM-DD" period end date
+  revenue: number | null;
+  grossProfit: number | null;
+  operatingIncome: number | null;
+  netIncome: number | null;
+  eps: number | null;
+  operatingCashFlow: number | null;
+  investingCashFlow: number | null;
+  financingCashFlow: number | null;
+  capex: number | null;                 // stored as positive outflow magnitude (or null)
+  freeCashFlow: number | null;          // operatingCashFlow - Math.abs(capex)
+  stockBasedCompensation: number | null;
+  cashAndEquivalents: number | null;
+  totalDebt: number | null;
+  totalAssets: number | null;
+  totalLiabilities: number | null;
+  dilutedShares: number | null;
+}
+
+export interface QuarterlyFinancials {
+  label: string;                        // e.g. "Q3 25"
+  date: string;                         // "YYYY-MM-DD" period end date
+  revenue: number | null;
+  grossProfit: number | null;
+  netIncome: number | null;
+  totalAssets: number | null;
+  totalLiabilities: number | null;
+  cashAndEquivalents: number | null;
+  totalDebt: number | null;
+  operatingCashFlow: number | null;
+  investingCashFlow: number | null;
+  financingCashFlow: number | null;
+  freeCashFlow: number | null;
+}
+
+export interface HistoricalAnchors {
+  revenueCagr3Y: number | null;         // percentage, e.g. 14.2
+  revenueCagr5Y: number | null;
+  revenueCagr10Y: number | null;
+  fcfCagr3Y: number | null;
+  fcfCagr5Y: number | null;
+  fcfCagr10Y: number | null;
+  avgOperatingMargin5Y: number | null;  // percentage, e.g. 28.5
+  avgFcfMargin5Y: number | null;
+  latestFcfMargin: number | null;
+  latestOperatingMargin: number | null;
+  latestNetMargin: number | null;
+  shareCountCagr5Y: number | null;      // negative = buybacks, positive = dilution
+  latestSbcPctRevenue: number | null;
+}
+
+export interface StoredFundamentals {
+  ticker: string;
+  source: FundamentalsSource;
+  cik?: string | null;
+  reportedCurrency: string;               // raw filing currency (e.g. "USD", "TWD", "EUR")
+  latestFilingDate: string | null;        // "YYYY-MM-DD" of newest 10-K/10-Q/20-F seen
+  annuals: AnnualFinancials[];            // up to 15Y raw-currency statements, ascending
+  quarterlies: QuarterlyFinancials[];     // up to 20Q raw-currency statements, ascending
+  refreshedAt: string;                    // ISO timestamp
+}
+
+export interface DeepDiveFundamentals {
+  ticker: string;
+  name: string;
+  sector: string | null;
+  industry: string | null;
+  currency: string;                     // live quote currency (e.g. "USD")
+  reportedCurrency: string;             // raw filing currency (e.g. "USD", "TWD", "EUR")
+  currencyConvertedFrom: string | null; // non-null when FX-converted into quote currency
+  currencyMismatch: boolean;            // true when reportedCurrency !== currency and FX failed
+  source: FundamentalsSource;
+  yearsAvailable: number;
+  latestFilingDate: string | null;
+  refreshedAt: string;
+  price: number;
+  changePercent: number;
+  marketCap: number | null;
+  beta: number | null;
+  latestBalanceSheet: {
+    cashAndEquivalents: number;
+    totalDebt: number;
+    netCash: number;
+    dilutedShares: number;
+  };
+  annuals: AnnualFinancials[];
+  anchors: HistoricalAnchors;
+}
+
+export type TerminalMethod = 'perpetuity' | 'multiple';
+export type ScenarioKey = 'bear' | 'base' | 'bull';
+
+export interface DCFScenarioAssumptions {
+  horizonYears: 5 | 10;
+  revenueGrowthPct: number;        // %
+  targetFcfMarginPct: number;      // %
+  waccPct: number;                 // %
+  terminalMethod: TerminalMethod;
+  terminalGrowthPct: number;       // %
+  terminalMultiple: number;        // EV / FCF
+  shareChangePct: number;          // annual share count change % (-2 = buybacks, +1 = dilution)
+  sbcAdjust: boolean;              // subtract latestSbcPctRevenue from projected FCF margin
+}
+
+export interface ExitMultiplesAssumptions {
+  horizonYears: 5 | 10;
+  revenueGrowthPct: number;
+  targetFcfMarginPct: number;
+  targetNetMarginPct: number;
+  targetEvFcfMultiple: number;
+  targetPeMultiple: number;
+  shareChangePct: number;
+}
+
+export interface SavedValuation {
+  ticker: string;
+  scenarios: Record<ScenarioKey, DCFScenarioAssumptions>;
+  exitMultiples: ExitMultiplesAssumptions;
+  baseFairValue: number | null;     // cached at save time for instant Saved Models strip comparison
+  priceAtSave: number | null;
+  notes?: string;
+  updatedAt: string;
+}

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeftRight,
   ArrowUpDown,
+  BrainCircuit,
   Camera,
   CornerDownLeft,
   Eye,
@@ -35,6 +36,7 @@ interface Props {
   hasSnaptradeAccounts: boolean;
   onNavigateTab: (tab: Tab) => void;
   onResearchTicker: (ticker: string) => void;
+  onDeepDiveTicker?: (ticker: string) => void;
   onEarningsTicker: (ticker: string) => void;
   onTogglePrivacy: () => void;
   onCycleCurrency: () => void;
@@ -49,6 +51,7 @@ const NAV_ICONS: Record<string, ElementType> = {
   transactions: ArrowUpDown,
   performance: TrendingUp,
   research: Search,
+  'deep-dive': BrainCircuit,
   connections: Link,
   'earnings-prep': Newspaper,
 };
@@ -81,6 +84,7 @@ export default function CommandPalette({
   hasSnaptradeAccounts,
   onNavigateTab,
   onResearchTicker,
+  onDeepDiveTicker,
   onEarningsTicker,
   onTogglePrivacy,
   onCycleCurrency,
@@ -157,6 +161,9 @@ export default function CommandPalette({
     switch (item.kind) {
       case 'research-ticker':
         onResearchTicker(item.ticker ?? item.actionId);
+        break;
+      case 'deep-dive-ticker':
+        onDeepDiveTicker?.(item.ticker ?? item.actionId);
         break;
       case 'earnings-ticker':
         onEarningsTicker(item.ticker ?? item.actionId);
@@ -286,7 +293,9 @@ export default function CommandPalette({
                         const itemIndex = runningIndex++;
                         const isActive = itemIndex === safeActiveIndex;
                         const isTickerItem =
-                          item.kind === 'research-ticker' || item.kind === 'earnings-ticker';
+                          item.kind === 'research-ticker' ||
+                          item.kind === 'deep-dive-ticker' ||
+                          item.kind === 'earnings-ticker';
                         const isFallbackLookup =
                           item.kind === 'research-ticker' &&
                           item.subtitle === 'Look up ticker in Research';

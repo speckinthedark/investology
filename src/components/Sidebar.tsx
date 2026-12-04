@@ -8,11 +8,12 @@ export type Tab = 'overview' | 'transactions' | 'performance' | 'deep-dive' | 'r
 type DotStatus = 'connected' | 'error' | 'disconnected';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: React.ElementType }[] = [
-  { id: 'overview',     label: 'Overview',     icon: LayoutDashboard },
-  { id: 'transactions', label: 'Transactions', icon: ArrowUpDown },
-  { id: 'performance',  label: 'Performance',  icon: TrendingUp },
-  { id: 'research',     label: 'Research',     icon: Search },
-  { id: 'connections',  label: 'Connections',  icon: Link },
+  { id: 'overview',      label: 'Overview',      icon: LayoutDashboard },
+  { id: 'transactions',  label: 'Transactions',  icon: ArrowUpDown },
+  { id: 'performance',   label: 'Performance',   icon: TrendingUp },
+  { id: 'research',      label: 'Research',      icon: Search },
+  { id: 'deep-dive',     label: 'Deep Dive',     icon: BrainCircuit },
+  { id: 'connections',   label: 'Connections',   icon: Link },
   { id: 'earnings-prep', label: 'Earnings Prep', icon: Newspaper },
 ];
 
@@ -146,30 +147,6 @@ export default function Sidebar({
             </button>
           );
         })}
-
-        {/* Deep Dive — coming soon, pinned at the bottom of the nav */}
-        <div className="flex-1" />
-        <div className="mx-3 mb-1 border-t border-zinc-800/60" />
-        <button
-          onClick={() => handleTabChange('deep-dive')}
-          className={cn(
-            'flex items-center gap-3 px-4 py-2.5 w-full text-left transition-all opacity-40 hover:opacity-60',
-            activeTab === 'deep-dive' && 'bg-zinc-800/50',
-          )}
-        >
-          <BrainCircuit className="w-5 h-5 shrink-0 text-zinc-500" />
-          <div className={cn(
-            'flex items-center gap-2 transition-opacity duration-150',
-            pinned ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
-          )}>
-            <span className="text-[11px] font-bold uppercase tracking-widest whitespace-nowrap text-zinc-500">
-              Deep Dive
-            </span>
-            <span className="text-[8px] font-black uppercase tracking-widest text-zinc-500 bg-zinc-800 border border-zinc-700 px-1.5 py-0.5 rounded-full">
-              Soon
-            </span>
-          </div>
-        </button>
       </nav>
 
       {/* Bottom controls */}

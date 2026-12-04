@@ -10,7 +10,7 @@ export const VALID_TABS: readonly Tab[] = [
   'earnings-prep',
 ] as const;
 
-const TICKER_TABS = new Set<Tab>(['research', 'earnings-prep']);
+const TICKER_TABS = new Set<Tab>(['research', 'earnings-prep', 'deep-dive']);
 
 export type UrlState = {
   tab: Tab;

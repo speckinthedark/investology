@@ -37,6 +37,18 @@ service cloud.firestore {
     //   - createdAt: string (required)
     //   - updatedAt: string (required)
     //
+    // Collection: /users/{uid}/valuations/{ticker}
+    // Fields:
+    //   - ticker: string (required)
+    //   - scenarios: map (required)
+    //   - exitMultiples: map (required)
+    //   - baseFairValue: number | null (optional)
+    //   - priceAtSave: number | null (optional)
+    //   - notes: string (optional)
+    //   - updatedAt: string (required)
+    //
+    // Collection: /fundamentals/{ticker} (server-only via firebase-admin)
+    //
     // ===============================================================
 
     // Helper Functions
@@ -77,6 +89,14 @@ service cloud.firestore {
              data.question is string &&
              data.metrics is list &&
              data.createdAt is string &&
+             data.updatedAt is string;
+    }
+
+    function isValidValuation(data) {
+      return data.keys().hasAll(['ticker', 'scenarios', 'exitMultiples', 'updatedAt']) &&
+             data.ticker is string &&
+             data.scenarios is map &&
+             data.exitMultiples is map &&
              data.updatedAt is string;
     }
 
@@ -130,6 +150,18 @@ service cloud.firestore {
         allow read: if isOwner(uid);
         allow write: if false;
       }
+
+      match /valuations/{ticker} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidValuation(request.resource.data);
+        allow update: if isOwner(uid) && isValidValuation(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Server-only fundamentals cache (written/read via firebase-admin SDK)
+    match /fundamentals/{ticker} {
+      allow read, write: if false;
     }
   }
 }

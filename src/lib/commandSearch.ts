@@ -9,7 +9,7 @@ export type CommandItem = {
   subtitle?: string;
   ticker?: string;
   keywords: string[];
-  kind: 'research-ticker' | 'earnings-ticker' | 'nav' | 'action';
+  kind: 'research-ticker' | 'deep-dive-ticker' | 'earnings-ticker' | 'nav' | 'action';
   actionId: string;
 };
 
@@ -69,6 +69,13 @@ const NAV_COMMANDS: Omit<CommandItem, 'group' | 'kind'>[] = [
     actionId: 'research',
   },
   {
+    id: 'nav:deep-dive',
+    label: 'Deep Dive',
+    subtitle: 'DCF, Reverse DCF & Exit Multiples',
+    keywords: ['deep', 'dive', 'dcf', 'valuation', 'reverse', 'exit', 'multiples', 'irr'],
+    actionId: 'deep-dive',
+  },
+  {
     id: 'nav:connections',
     label: 'Connections',
     subtitle: 'Brokerage sync settings',
@@ -108,6 +115,16 @@ export function buildCommandItems(input: BuildCommandItemsInput): CommandItem[] 
       ticker,
       keywords: [ticker, 'research', 'analysis', 'ai'],
       kind: 'research-ticker',
+      actionId: ticker,
+    });
+    holdingItems.push({
+      id: `deep-dive:${ticker}`,
+      group: 'Holdings',
+      label: `Deep Dive ${ticker}`,
+      subtitle: 'Open in Deep Dive',
+      ticker,
+      keywords: [ticker, 'deep', 'dive', 'dcf', 'valuation'],
+      kind: 'deep-dive-ticker',
       actionId: ticker,
     });
     holdingItems.push({
@@ -202,20 +219,23 @@ function scoreCommandItem(item: CommandItem, queryLower: string): number | null 
   if (ticker === queryLower || label === queryLower) {
     return 0;
   }
-  if ((ticker && ticker.startsWith(queryLower)) || label.startsWith(queryLower)) {
+  if ((ticker && ticker.startsWith(queryLower)) || (!ticker && label.startsWith(queryLower))) {
     return 1;
   }
-  if (labelWords.some((word) => word.startsWith(queryLower))) {
+  if (label.startsWith(queryLower)) {
     return 2;
   }
-  if (keywords.some((keyword) => keyword.startsWith(queryLower))) {
+  if (labelWords.some((word) => word.startsWith(queryLower))) {
     return 3;
   }
-  if ((ticker && ticker.includes(queryLower)) || label.includes(queryLower)) {
+  if (keywords.some((keyword) => keyword.startsWith(queryLower))) {
     return 4;
   }
-  if (subtitle.includes(queryLower) || keywords.some((keyword) => keyword.includes(queryLower))) {
+  if ((ticker && ticker.includes(queryLower)) || label.includes(queryLower)) {
     return 5;
+  }
+  if (subtitle.includes(queryLower) || keywords.some((keyword) => keyword.includes(queryLower))) {
+    return 6;
   }
   return null;
 }

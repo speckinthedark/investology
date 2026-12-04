@@ -75,11 +75,59 @@ gcloud scheduler jobs run daily-portfolio-snapshot \
   --project=gen-lang-client-0610398133
 ```
 
+### Job #2: Daily Filing-Aware Fundamentals Refresh (`daily-fundamentals-refresh`)
+
+Create a second Cloud Scheduler HTTP job (Job #2 of GCP's 3 free jobs) running every weekday at **6:00 PM `America/New_York`** (`0 18 * * 1-5`) against `POST /api/cron/fundamentals` using the same `CRON_SECRET` already configured on Cloud Run.
+
+If you're running this in a fresh terminal (where `$SERVICE_URL` and `$CRON_SECRET` aren't still exported from Steps 2–3), load both directly from Cloud Run first:
+
+```bash
+SERVICE_URL=$(gcloud run services describe stockpulse-tracker \
+  --region=us-west1 \
+  --project=gen-lang-client-0610398133 \
+  --format="value(status.url)")
+
+CRON_SECRET=$(gcloud run services describe stockpulse-tracker \
+  --region=us-west1 \
+  --project=gen-lang-client-0610398133 \
+  --format="value(spec.template.spec.containers[0].env[name=CRON_SECRET].value)")
+
+gcloud scheduler jobs create http daily-fundamentals-refresh \
+  --location=us-west1 \
+  --project=gen-lang-client-0610398133 \
+  --schedule="0 18 * * 1-5" \
+  --time-zone="America/New_York" \
+  --uri="$SERVICE_URL/api/cron/fundamentals" \
+  --http-method=POST \
+  --headers="Authorization=Bearer $CRON_SECRET,Content-Type=application/json" \
+  --message-body="{}" \
+  --attempt-deadline=300s
+```
+
+> **How it avoids unnecessary downloads:** `/api/cron/fundamentals` collects the union of all user holdings (excluding `CASH`) and all previously researched tickers in `fundamentals/`. For SEC EDGAR tickers, it checks the lightweight `submissions/CIK##########.json` endpoint and skips re-downloading `companyfacts` unless a newer `10-K`/`10-Q`/`20-F` filing date has been published. Non-EDGAR (FMP/Yahoo) docs refresh only when older than 7 days.
+
+Optional Cloud Run environment variables for the fundamentals pipeline:
+
+```bash
+gcloud run services update stockpulse-tracker \
+  --region=us-west1 \
+  --project=gen-lang-client-0610398133 \
+  --update-env-vars="SEC_USER_AGENT=StockPulseTracker/1.0 (you@example.com),FMP_API_KEY=your-optional-fmp-key"
+```
+
+To test the fundamentals refresh job immediately from GCP:
+
+```bash
+gcloud scheduler jobs run daily-fundamentals-refresh \
+  --location=us-west1 \
+  --project=gen-lang-client-0610398133
+```
+
 ---
 
 ## 4. Deploy Updated `firestore.rules`
 
-Client browsers only read `users/{uid}/snapshots/{date}`; all writes come from the server via `firebase-admin`. Make sure the updated `firestore.rules` file is deployed to the named Firestore database **`ai-studio-630047b0-135f-480a-878f-3787b6bd1915`**.
+Client browsers only read `users/{uid}/snapshots/{date}` (server-written via `firebase-admin`), read/write their own `users/{uid}/valuations/{ticker}` models, and are blocked from direct access to top-level `fundamentals/{ticker}` (server-managed via `firebase-admin`). Make sure the updated `firestore.rules` file is deployed to the named Firestore database **`ai-studio-630047b0-135f-480a-878f-3787b6bd1915`**.
 
 - **Option A — Firebase Console:** Open [Firebase Console](https://console.firebase.google.com/) → project `gen-lang-client-0610398133` → **Firestore Database** → select database `ai-studio-630047b0-135f-480a-878f-3787b6bd1915` → **Rules** → paste `firestore.rules` and click **Publish**.
 - **Option B — Firebase CLI** (when configured with `firebase.json` targeting that database):
@@ -128,6 +176,18 @@ curl -s -X POST http://localhost:3000/api/cron/snapshot \
 
 # Force a run on a weekend/holiday (writes to the latest SPY trading date)
 curl -s -X POST http://localhost:3000/api/cron/snapshot \
+  -H "Authorization: Bearer $CRON_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"force":true}'
+
+# Filing-aware fundamentals refresh (pre-warms missing holdings; refreshes only newly filed EDGAR / >7d non-EDGAR)
+curl -s -X POST http://localhost:3000/api/cron/fundamentals \
+  -H "Authorization: Bearer $CRON_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
+# Force re-fetch all tracked tickers in fundamentals/ and user holdings
+curl -s -X POST http://localhost:3000/api/cron/fundamentals \
   -H "Authorization: Bearer $CRON_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"force":true}'

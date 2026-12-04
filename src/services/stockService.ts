@@ -1,6 +1,7 @@
 import {
   BenchmarkRange,
   BenchmarksResponse,
+  DeepDiveFundamentals,
   ScreenerQuote,
   StockChartData,
   StockData,
@@ -60,6 +61,31 @@ export async function fetchStockInsights(ticker: string): Promise<StockInsights>
   const res = await fetch(`/api/stock/insights/${encodeURIComponent(ticker.toUpperCase())}`);
   if (!res.ok) throw new Error('Failed to fetch insights');
   return res.json();
+}
+
+export async function fetchFundamentals(
+  ticker: string,
+  opts?: { refresh?: boolean },
+): Promise<DeepDiveFundamentals> {
+  const normalized = ticker.trim().toUpperCase();
+  const refreshQuery = opts?.refresh ? '?refresh=true' : '';
+  const res = await fetch(
+    `/api/fundamentals/${encodeURIComponent(normalized)}${refreshQuery}`,
+    opts?.refresh ? { cache: 'no-store' } : undefined,
+  );
+  if (!res.ok) {
+    let msg = `Failed to fetch fundamentals for ${normalized}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (typeof data?.error === 'string' && data.error.trim()) {
+        msg = data.error;
+      }
+    } catch {
+      // Ignore non-JSON error bodies
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<DeepDiveFundamentals>;
 }
 
 export async function fetchFXRates(): Promise<{ INR: number | null; AUD: number | null }> {

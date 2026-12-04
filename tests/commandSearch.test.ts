@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCommandItems, buildCommandSections, filterCommandItems } from '../src/lib/commandSearch.ts';
 
-test('buildCommandItems emits sorted holdings (Research + Earnings), 6 tabs, and conditional SnapTrade sync', () => {
+test('buildCommandItems emits sorted holdings (Research + Deep Dive + Earnings), 7 tabs, and conditional SnapTrade sync', () => {
   const withoutSnap = buildCommandItems({
     holdings: [{ ticker: 'NVDA' }, { ticker: 'AAPL' }],
     isHidden: false,
@@ -10,13 +10,36 @@ test('buildCommandItems emits sorted holdings (Research + Earnings), 6 tabs, and
     hasSnaptradeAccounts: false,
   });
   const holdingIds = withoutSnap.filter((i) => i.group === 'Holdings').map((i) => i.id);
-  assert.deepEqual(holdingIds, ['research:AAPL', 'earnings:AAPL', 'research:NVDA', 'earnings:NVDA']);
+  assert.deepEqual(holdingIds, [
+    'research:AAPL',
+    'deep-dive:AAPL',
+    'earnings:AAPL',
+    'research:NVDA',
+    'deep-dive:NVDA',
+    'earnings:NVDA',
+  ]);
   assert.equal(withoutSnap.some((i) => i.id === 'action:sync-snaptrade'), false);
   assert.equal(withoutSnap.find((i) => i.id === 'action:toggle-privacy')?.subtitle, 'Hide values');
   assert.equal(withoutSnap.find((i) => i.id === 'action:cycle-currency')?.subtitle, 'USD → INR');
 
   const navIds = withoutSnap.filter((i) => i.group === 'Navigation').map((i) => i.actionId);
-  assert.deepEqual(navIds, ['overview', 'transactions', 'performance', 'research', 'connections', 'earnings-prep']);
+  assert.deepEqual(navIds, [
+    'overview',
+    'transactions',
+    'performance',
+    'research',
+    'deep-dive',
+    'connections',
+    'earnings-prep',
+  ]);
+  const deepDiveNav = withoutSnap.find((i) => i.id === 'nav:deep-dive');
+  assert.equal(deepDiveNav?.label, 'Deep Dive');
+  assert.equal(deepDiveNav?.subtitle, 'DCF, Reverse DCF & Exit Multiples');
+
+  const deepDiveTicker = withoutSnap.find((i) => i.id === 'deep-dive:NVDA');
+  assert.equal(deepDiveTicker?.kind, 'deep-dive-ticker');
+  assert.equal(deepDiveTicker?.label, 'Deep Dive NVDA');
+  assert.equal(deepDiveTicker?.ticker, 'NVDA');
 
   const withSnap = buildCommandItems({
     holdings: [],
@@ -45,7 +68,14 @@ test('buildCommandItems deduplicates and normalizes holding tickers', () => {
     hasSnaptradeAccounts: false,
   });
   const holdingIds = items.filter((i) => i.group === 'Holdings').map((i) => i.id);
-  assert.deepEqual(holdingIds, ['research:AAPL', 'earnings:AAPL', 'research:NVDA', 'earnings:NVDA']);
+  assert.deepEqual(holdingIds, [
+    'research:AAPL',
+    'deep-dive:AAPL',
+    'earnings:AAPL',
+    'research:NVDA',
+    'deep-dive:NVDA',
+    'earnings:NVDA',
+  ]);
 });
 
 test('filterCommandItems ranks prefix matches above mid-string matches', () => {
@@ -128,6 +158,8 @@ test('filterCommandItems ranks top result #1 across nav, action, and ticker fall
 
   assert.equal(filterCommandItems(items, 'overview')[0]?.id, 'nav:overview');
   assert.equal(filterCommandItems(items, 'perf')[0]?.id, 'nav:performance');
+  assert.equal(filterCommandItems(items, 'deep')[0]?.id, 'nav:deep-dive');
+  assert.equal(filterCommandItems(items, 'deep dive nvda')[0]?.id, 'deep-dive:NVDA');
   assert.equal(filterCommandItems(items, 'cash')[0]?.id, 'action:edit-cash');
   assert.equal(filterCommandItems(items, 'sync')[0]?.id, 'action:sync-snaptrade');
   assert.equal(filterCommandItems(items, 'pltr')[0]?.id, 'research:PLTR');
@@ -150,6 +182,7 @@ test('buildCommandSections groups empty queries by GROUP_ORDER and keeps non-emp
   for (const [query, expectedFirstId] of [
     ['overview', 'nav:overview'],
     ['perf', 'nav:performance'],
+    ['deep', 'nav:deep-dive'],
     ['cash', 'action:edit-cash'],
     ['sync', 'action:sync-snaptrade'],
     ['pltr', 'research:PLTR'],
