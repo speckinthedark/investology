@@ -1,16 +1,23 @@
 import type { Firestore, WriteBatch } from 'firebase-admin/firestore';
-import { Snaptrade } from 'snaptrade-typescript-sdk';
 import YahooFinance from 'yahoo-finance2';
 import {
   computeSnapshotMetrics,
   SHARE_EPSILON,
   type SnapshotHoldingInput,
 } from './snapshotMath.ts';
+import {
+  normalizeSnaptradePositions as normalizeSnaptradePositionList,
+  syncSnaptradeAccounts,
+  type RawSnaptradePosition,
+  type SnaptradeSyncResult,
+} from './snaptrade.ts';
 import type {
   Holding,
   PortfolioSnapshot,
   SnaptradeSettings,
 } from '../src/types.ts';
+
+export type { RawSnaptradePosition, SnaptradeSyncResult };
 
 const NY_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/New_York',
@@ -29,9 +36,12 @@ export interface SnapshotDeps {
   getHoldings: (uid: string) => Promise<Holding[]>;
   replaceHoldings: (uid: string, holdings: Holding[]) => Promise<void>;
   getCashBalance: (uid: string) => Promise<number>;
+  saveCashBalance?: (uid: string, cashBalance: number, source: 'snaptrade') => Promise<void>;
   getSnaptradeSettings: (uid: string) => Promise<SnaptradeSettings | null>;
   updateSnaptradeLastSynced: (uid: string, syncedAt: string) => Promise<void>;
   fetchSnaptradePositions: (settings: SnaptradeSettings) => Promise<Holding[]>;
+  fetchSnaptradeBalances?: (settings: SnaptradeSettings) => Promise<{ cashBalance: number | null; cashSynced: boolean }>;
+  fetchSnaptradeSync?: (settings: SnaptradeSettings) => Promise<SnaptradeSyncResult>;
   getSnapshotByDate: (uid: string, date: string) => Promise<PortfolioSnapshot | null>;
   getLatestSnapshotBefore: (uid: string, targetDate: string) => Promise<PortfolioSnapshot | null>;
   saveSnapshot: (uid: string, snapshot: PortfolioSnapshot) => Promise<void>;
@@ -160,13 +170,59 @@ export async function captureUserSnapshot(
 
   let rawHoldings: Holding[];
   let snaptradeSynced = false;
+  let cashBalance = Number.isFinite(cashRaw) ? cashRaw : 0;
 
   if (snaptradeSettings && snaptradeSettings.accounts?.length > 0) {
     try {
-      rawHoldings = await deps.fetchSnaptradePositions(snaptradeSettings);
+      let syncedCash: { cashBalance: number | null; cashSynced: boolean } = {
+        cashBalance: null,
+        cashSynced: false,
+      };
+
+      if (deps.fetchSnaptradeSync) {
+        const syncResult = await deps.fetchSnaptradeSync(snaptradeSettings);
+        rawHoldings = syncResult.positions;
+        syncedCash = {
+          cashBalance: syncResult.cashBalance,
+          cashSynced: syncResult.cashSynced,
+        };
+      } else {
+        rawHoldings = await deps.fetchSnaptradePositions(snaptradeSettings);
+        if (deps.fetchSnaptradeBalances) {
+          try {
+            syncedCash = await deps.fetchSnaptradeBalances(snaptradeSettings);
+          } catch (err) {
+            console.warn(
+              `SnapTrade balance sync failed for user ${uid}; keeping stored cash:`,
+              err instanceof Error ? err.message : err,
+            );
+          }
+        }
+      }
+
       await deps.replaceHoldings(uid, rawHoldings);
       await deps.updateSnaptradeLastSynced(uid, new Date().toISOString());
       snaptradeSynced = true;
+
+      if (
+        syncedCash.cashSynced &&
+        typeof syncedCash.cashBalance === 'number' &&
+        Number.isFinite(syncedCash.cashBalance)
+      ) {
+        if (deps.saveCashBalance) {
+          try {
+            await deps.saveCashBalance(uid, syncedCash.cashBalance, 'snaptrade');
+            cashBalance = syncedCash.cashBalance;
+          } catch (err) {
+            console.warn(
+              `SnapTrade cash persistence failed for user ${uid}; keeping stored cash:`,
+              err instanceof Error ? err.message : err,
+            );
+          }
+        } else {
+          cashBalance = syncedCash.cashBalance;
+        }
+      }
     } catch (err) {
       console.warn(
         `SnapTrade sync failed for user ${uid}; falling back to stored holdings:`,
@@ -179,7 +235,6 @@ export async function captureUserSnapshot(
   }
 
   const { activeHoldings, sharesByTicker } = normalizeHoldings(rawHoldings);
-  const cashBalance = Number.isFinite(cashRaw) ? cashRaw : 0;
   const isZeroPortfolio = activeHoldings.length === 0 && cashBalance <= 0;
 
   if (isZeroPortfolio && (!prevSnapshot || prevSnapshot.totalValue <= 0)) {
@@ -319,57 +374,28 @@ function addUtcDays(dateStr: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
-export interface RawSnaptradePosition {
-  symbol?: { symbol?: { symbol?: string; raw_symbol?: string } };
-  units?: number | null;
-  average_purchase_price?: number | null;
-  price?: number | null;
-}
-
 /**
  * Normalizes SnapTrade position symbols (`BRK/B` -> `BRK-B`) and aggregates
- * share counts and weighted-average cost basis across accounts.
+ * share counts and weighted-average cost basis across positions or account arrays.
  */
 export function normalizeSnaptradePositions(
-  positionsByAccount: RawSnaptradePosition[][],
+  positions: RawSnaptradePosition[] | RawSnaptradePosition[][],
 ): Holding[] {
-  const positionMap = new Map<string, { shares: number; weightedCost: number }>();
-
-  for (const positions of positionsByAccount) {
-    for (const pos of positions) {
-      const ticker = (pos.symbol?.symbol?.raw_symbol ?? pos.symbol?.symbol?.symbol ?? '')
-        .trim()
-        .toUpperCase()
-        .replace(/\//g, '-');
-      if (!ticker || !pos.units || !Number.isFinite(pos.units) || pos.units <= 0) continue;
-      const rawPrice =
-        typeof pos.average_purchase_price === 'number' &&
-        Number.isFinite(pos.average_purchase_price) &&
-        pos.average_purchase_price > 0
-          ? pos.average_purchase_price
-          : typeof pos.price === 'number' && Number.isFinite(pos.price) && pos.price > 0
-            ? pos.price
-            : 0;
-
-      const existing = positionMap.get(ticker);
-      if (existing) {
-        existing.shares += pos.units;
-        existing.weightedCost += rawPrice * pos.units;
-      } else {
-        positionMap.set(ticker, { shares: pos.units, weightedCost: rawPrice * pos.units });
-      }
-    }
-  }
-
-  return Array.from(positionMap.entries()).map(([ticker, { shares, weightedCost }]) => ({
-    ticker,
-    shares,
-    averagePrice: weightedCost / shares,
-  }));
+  const flat = positions.some(Array.isArray)
+    ? (positions as RawSnaptradePosition[][]).flat()
+    : (positions as RawSnaptradePosition[]);
+  return normalizeSnaptradePositionList(flat);
 }
 
 export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
   const yahooFinance = new YahooFinance();
+  const toSyncParams = (settings: SnaptradeSettings) => ({
+    clientId: settings.clientId,
+    consumerKey: settings.consumerKey,
+    snaptradeUserId: settings.snaptradeUserId,
+    userSecret: settings.userSecret,
+    accountIds: (settings.accounts ?? []).map((a) => a.id),
+  });
 
   return {
     async listUserIds() {
@@ -432,6 +458,17 @@ export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
       return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
     },
 
+    async saveCashBalance(uid, cashBalance, source) {
+      await db.collection('users').doc(uid).collection('settings').doc('portfolio').set(
+        {
+          cashBalance,
+          cashSource: source,
+          cashSyncedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
+    },
+
     async getSnaptradeSettings(uid) {
       const snap = await db.collection('users').doc(uid).collection('settings').doc('snaptrade').get();
       return snap.exists ? (snap.data() as SnaptradeSettings) : null;
@@ -444,28 +481,15 @@ export function createProductionSnapshotDeps(db: Firestore): SnapshotDeps {
       );
     },
 
+    async fetchSnaptradeSync(settings) {
+      return syncSnaptradeAccounts(toSyncParams(settings));
+    },
+
     async fetchSnaptradePositions(settings) {
-      const { clientId, consumerKey, snaptradeUserId, userSecret, accounts } = settings;
-      if (!clientId || !consumerKey || !snaptradeUserId || !userSecret) {
-        throw new Error('Incomplete SnapTrade credentials');
-      }
-      if (!accounts?.length) {
-        return [];
-      }
-
-      const client = new Snaptrade({ clientId, consumerKey });
-      const positionsByAccount: RawSnaptradePosition[][] = [];
-
-      for (const account of accounts) {
-        const response = await client.accountInformation.getUserAccountPositions({
-          accountId: account.id,
-          userId: snaptradeUserId,
-          userSecret,
-        });
-        positionsByAccount.push((response.data ?? []) as RawSnaptradePosition[]);
-      }
-
-      return normalizeSnaptradePositions(positionsByAccount);
+      const result = await syncSnaptradeAccounts(toSyncParams(settings), {
+        fetchAccountBalances: async () => [],
+      });
+      return result.positions;
     },
 
     async getSnapshotByDate(uid, date) {

@@ -30,6 +30,7 @@ import {
   normalizeBenchmarkQuotes,
   verifyCronSecret,
 } from './server/cronAuth.js';
+import { syncSnaptradeAccounts } from './server/snaptrade.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -818,52 +819,27 @@ Write 2-3 sentences of professional analysis covering diversification, strengths
       return res.status(400).json({ error: 'snaptradeUserId, userSecret, clientId, and consumerKey required' });
     }
     if (!accountIds?.length) {
-      return res.json({ transactions: [] });
+      return res.json({ transactions: [], cashBalance: null, cashSynced: false });
     }
-    const client = snaptradeClient(clientId, consumerKey);
     try {
-      type RawPosition = {
-        symbol?: { symbol?: { symbol?: string; raw_symbol?: string } };
-        units?: number | null;
-        average_purchase_price?: number | null;
-        price?: number | null;
-      };
-
-      const positionMap = new Map<string, { shares: number; price: number }>();
-
-      for (const accountId of accountIds) {
-        const response = await client.accountInformation.getUserAccountPositions({
-          accountId,
-          userId: snaptradeUserId,
-          userSecret,
-        });
-        const positions = response.data as RawPosition[];
-        for (const pos of positions) {
-          const ticker = (pos.symbol?.symbol?.raw_symbol ?? pos.symbol?.symbol?.symbol ?? '').toUpperCase();
-          if (!ticker || !pos.units || pos.units === 0) continue;
-          const price = pos.average_purchase_price ?? pos.price;
-          if (!price) continue;
-          const existing = positionMap.get(ticker);
-          if (existing) {
-            const totalShares = existing.shares + pos.units;
-            existing.price = (existing.price * existing.shares + price * pos.units) / totalShares;
-            existing.shares = totalShares;
-          } else {
-            positionMap.set(ticker, { shares: pos.units, price });
-          }
-        }
-      }
+      const { positions, cashBalance, cashSynced } = await syncSnaptradeAccounts({
+        clientId,
+        consumerKey,
+        snaptradeUserId,
+        userSecret,
+        accountIds,
+      });
 
       const today = new Date().toISOString();
-      const transactions = Array.from(positionMap.entries()).map(([ticker, { shares, price }]) => ({
-        ticker,
+      const transactions = positions.map((pos) => ({
+        ticker: pos.ticker,
         type: 'buy' as const,
-        shares,
-        price,
+        shares: pos.shares,
+        price: pos.averagePrice,
         timestamp: today,
       }));
 
-      res.json({ transactions });
+      res.json({ transactions, cashBalance, cashSynced });
     } catch (e: any) {
       console.error('SnapTrade sync error:', e?.status, e?.responseBody ?? e?.message);
       res.status(500).json({ error: 'Sync failed' });

@@ -19,6 +19,7 @@ import PullToRefresh from './components/PullToRefresh';
 import SnaptradeStatusPill from './components/shared/SnaptradeStatusPill';
 import ConfirmDialog from './components/ConfirmDialog';
 import CashBalanceModal from './components/CashBalanceModal';
+import CommandPalette from './components/CommandPalette';
 import AssetDetailPanel from './components/AssetDetailPanel';
 import ImportGuidePanel from './components/ImportGuidePanel';
 import OverviewTab from './components/tabs/OverviewTab';
@@ -29,7 +30,15 @@ import ConnectionsTab from './components/tabs/ConnectionsTab';
 import EarningsPrepTab from './components/tabs/EarningsPrepTab';
 import { useSnaptrade } from './hooks/useSnaptrade';
 
-import { StockData, SnaptradeAccount, Transaction } from './types';
+import {
+  EarningsStory,
+  Holding,
+  PortfolioSnapshot,
+  SaveStoryInput,
+  SnaptradeAccount,
+  StockData,
+  Transaction,
+} from './types';
 import { cn } from './lib/utils';
 import { PrivacyContext, usePrivacy, HIDDEN } from './contexts/PrivacyContext';
 import { CurrencyProvider, useCurrency } from './contexts/CurrencyContext';
@@ -287,7 +296,7 @@ function KPIHeader({
 
 export default function App() {
   const { user, isReady, login, logout } = useAuth();
-  const { holdings, transactions, cashBalance, firestoreError, setCashBalance, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
+  const { holdings, transactions, cashBalance, cashSource, cashSyncedAt, firestoreError, setCashBalance, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
   const { stories, saveStory, deleteStory } = useEarningsStories(user);
   const snaptrade = useSnaptrade(user);
   const { snapshots, isLoading: isSnapshotsLoading, isCapturing: isCapturingSnapshot, captureSnapshot } = useSnapshots(user);
@@ -300,7 +309,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>(initialNav.tab);
 
   const [isHidden, setIsHidden] = useState(false);
-  const [researchTicker, setResearchTicker] = useState<string | null>(initialNav.ticker);
+  const [routeTicker, setRouteTicker] = useState<string | null>(initialNav.ticker);
   const [sp500YTD, setSP500YTD] = useState<number | null>(null);
   const [fxRates, setFxRates] = useState<FxRates>({ INR: null, AUD: null });
   const [showCashModal, setShowCashModal] = useState(false);
@@ -317,9 +326,12 @@ export default function App() {
   const prevUidRef = useRef<string | null>(user?.uid ?? null);
 
   const navigate = useCallback((nextTab: Tab, nextTicker: string | null = null, replace = false) => {
-    const normalizedTicker = nextTab === 'research' ? (nextTicker?.trim().toUpperCase() || null) : null;
+    const normalizedTicker =
+      nextTab === 'research' || nextTab === 'earnings-prep'
+        ? (nextTicker?.trim().toUpperCase() || null)
+        : null;
     setActiveTab(nextTab);
-    setResearchTicker(normalizedTicker);
+    setRouteTicker(normalizedTicker);
 
     const targetSearch = buildUrlSearch(nextTab, normalizedTicker);
     if (targetSearch !== window.location.search) {
@@ -447,15 +459,26 @@ export default function App() {
     const handlePopState = () => {
       const parsed = parseUrlState(window.location.search);
       setActiveTab(parsed.tab);
-      setResearchTicker(parsed.ticker);
+      setRouteTicker(parsed.ticker);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const syncFromSnaptrade = async (txs: Omit<Transaction, 'id'>[]) => {
+  const syncFromSnaptrade = async ({
+    transactions: syncedTxs,
+    cashBalance: syncedCash,
+    cashSynced,
+  }: {
+    transactions: Omit<Transaction, 'id'>[];
+    cashBalance: number | null;
+    cashSynced: boolean;
+  }) => {
     await clearAllTransactions();
-    await bulkImportTransactions(txs);
+    await bulkImportTransactions(syncedTxs);
+    if (cashSynced && syncedCash !== null) {
+      await setCashBalance(syncedCash, 'snaptrade');
+    }
   };
 
   useEffect(() => {
@@ -543,17 +566,194 @@ export default function App() {
     <ErrorBoundary>
     <CurrencyProvider fxRates={fxRates}>
     <PrivacyContext.Provider value={isHidden}>
+      <AppShell
+        user={user}
+        onLogout={logout}
+        activeTab={activeTab}
+        routeTicker={routeTicker}
+        onNavigate={navigate}
+        holdings={holdings}
+        transactions={transactions}
+        stockPrices={stockPrices}
+        cashBalance={cashBalance}
+        cashSource={cashSource}
+        cashSyncedAt={cashSyncedAt}
+        firestoreError={firestoreError}
+        totalValue={totalValue}
+        totalPortfolioValue={totalPortfolioValue}
+        totalCostBasis={totalCostBasis}
+        totalPortfolioGain={totalPortfolioGain}
+        totalPortfolioGainPct={totalPortfolioGainPct}
+        totalDayChange={totalDayChange}
+        totalDayChangePct={totalDayChangePct}
+        sp500YTD={sp500YTD}
+        isRefreshing={isRefreshing}
+        isInitialPricesLoading={isInitialPricesLoading}
+        pricesUpdatedAt={pricesUpdatedAt}
+        onManualRefresh={handleManualRefresh}
+        onTogglePrivacy={() => setIsHidden((h) => !h)}
+        stories={stories}
+        onSaveStory={saveStory}
+        onDeleteStory={deleteStory}
+        snaptrade={snaptrade}
+        connectionStatus={connectionStatus}
+        onSyncSnaptrade={() => (snaptrade.isSyncing ? Promise.resolve() : snaptrade.sync(syncFromSnaptrade))}
+        snapshots={snapshots}
+        isSnapshotsLoading={isSnapshotsLoading}
+        isCapturingSnapshot={isCapturingSnapshot}
+        onCaptureSnapshot={captureSnapshot}
+        onDeleteTransaction={handleDeleteTransaction}
+        onDeleteHolding={handleDeleteHolding}
+        onExport={handleExport}
+        onClearAll={handleClearAll}
+        onSetCashBalance={setCashBalance}
+        onBulkImportTransactions={bulkImportTransactions}
+        showCashModal={showCashModal}
+        onSetShowCashModal={setShowCashModal}
+        confirmAction={confirmAction}
+        onClearConfirmAction={() => setConfirmAction(null)}
+        selectedAsset={selectedAsset}
+        onSelectAsset={setSelectedAsset}
+        showImportGuide={showImportGuide}
+        onSetShowImportGuide={setShowImportGuide}
+      />
+    </PrivacyContext.Provider>
+    </CurrencyProvider>
+    </ErrorBoundary>
+  );
+}
+
+interface AppShellProps {
+  user: User;
+  onLogout: () => void;
+  activeTab: Tab;
+  routeTicker: string | null;
+  onNavigate: (tab: Tab, ticker?: string | null) => void;
+  holdings: Holding[];
+  transactions: Transaction[];
+  stockPrices: Record<string, StockData>;
+  cashBalance: number;
+  cashSource: 'snaptrade' | 'manual' | null;
+  cashSyncedAt: string | null;
+  firestoreError: string | null;
+  totalValue: number;
+  totalPortfolioValue: number;
+  totalCostBasis: number;
+  totalPortfolioGain: number;
+  totalPortfolioGainPct: number;
+  totalDayChange: number;
+  totalDayChangePct: number;
+  sp500YTD: number | null;
+  isRefreshing: boolean;
+  isInitialPricesLoading: boolean;
+  pricesUpdatedAt: Date | null;
+  onManualRefresh: () => void;
+  onTogglePrivacy: () => void;
+  stories: EarningsStory[];
+  onSaveStory: (story: SaveStoryInput) => Promise<void>;
+  onDeleteStory: (id: string) => Promise<void>;
+  snaptrade: ReturnType<typeof useSnaptrade>;
+  connectionStatus: 'connected' | 'error' | 'disconnected';
+  onSyncSnaptrade: () => Promise<void>;
+  snapshots: PortfolioSnapshot[];
+  isSnapshotsLoading: boolean;
+  isCapturingSnapshot: boolean;
+  onCaptureSnapshot: () => Promise<void>;
+  onDeleteTransaction: (id: string, ticker: string) => void;
+  onDeleteHolding: (ticker: string) => void;
+  onExport: () => void;
+  onClearAll: () => void;
+  onSetCashBalance: (amount: number, source?: 'snaptrade' | 'manual') => Promise<void>;
+  onBulkImportTransactions: (txs: Omit<Transaction, 'id'>[]) => Promise<void>;
+  showCashModal: boolean;
+  onSetShowCashModal: (open: boolean) => void;
+  confirmAction: { message: string; onConfirm: () => void } | null;
+  onClearConfirmAction: () => void;
+  selectedAsset: string | null;
+  onSelectAsset: (ticker: string | null) => void;
+  showImportGuide: boolean;
+  onSetShowImportGuide: (open: boolean) => void;
+}
+
+function AppShell({
+  user,
+  onLogout,
+  activeTab,
+  routeTicker,
+  onNavigate,
+  holdings,
+  transactions,
+  stockPrices,
+  cashBalance,
+  cashSource,
+  cashSyncedAt,
+  firestoreError,
+  totalValue,
+  totalPortfolioValue,
+  totalCostBasis,
+  totalPortfolioGain,
+  totalPortfolioGainPct,
+  totalDayChange,
+  totalDayChangePct,
+  sp500YTD,
+  isRefreshing,
+  isInitialPricesLoading,
+  pricesUpdatedAt,
+  onManualRefresh,
+  onTogglePrivacy,
+  stories,
+  onSaveStory,
+  onDeleteStory,
+  snaptrade,
+  connectionStatus,
+  onSyncSnaptrade,
+  snapshots,
+  isSnapshotsLoading,
+  isCapturingSnapshot,
+  onCaptureSnapshot,
+  onDeleteTransaction,
+  onDeleteHolding,
+  onExport,
+  onClearAll,
+  onSetCashBalance,
+  onBulkImportTransactions,
+  showCashModal,
+  onSetShowCashModal,
+  confirmAction,
+  onClearConfirmAction,
+  selectedAsset,
+  onSelectAsset,
+  showImportGuide,
+  onSetShowImportGuide,
+}: AppShellProps) {
+  const { cycleCurrency } = useCurrency();
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  // Registered inside AppShell so signed-out LoginPage never mounts the listener or palette
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  return (
       <div className="grid grid-cols-1 md:grid-cols-[64px_1fr] grid-rows-1 h-dvh">
         <Toaster position="top-center" theme="dark" richColors />
 
         <Sidebar
           activeTab={activeTab}
-          onTabChange={(tab) => navigate(tab, null)}
-          onLogout={logout}
+          onTabChange={(tab) => onNavigate(tab, null)}
+          onLogout={onLogout}
           user={user}
           isRefreshing={isRefreshing}
-          onRefresh={handleManualRefresh}
+          onRefresh={onManualRefresh}
           connectionStatus={connectionStatus}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
 
         {/* Main column */}
@@ -569,7 +769,7 @@ export default function App() {
           <KPIHeader
             activeTab={activeTab}
             user={user}
-            onLogout={logout}
+            onLogout={onLogout}
             totalPortfolioValue={totalPortfolioValue}
             cashBalance={cashBalance}
             totalPortfolioGain={totalPortfolioGain}
@@ -579,13 +779,13 @@ export default function App() {
             sp500YTD={sp500YTD}
             isLoadingPrices={isInitialPricesLoading}
             pricesUpdatedAt={pricesUpdatedAt}
-            onToggleHidden={() => setIsHidden((h) => !h)}
-            onOpenCashModal={() => setShowCashModal(true)}
+            onToggleHidden={onTogglePrivacy}
+            onOpenCashModal={() => onSetShowCashModal(true)}
             snaptradeAccounts={snaptrade.accounts}
             snaptradeLastSyncedAt={snaptrade.lastSyncedAt}
             snaptradeIsSyncing={snaptrade.isSyncing}
             snaptradeSyncError={snaptrade.syncError}
-            onNavigateToConnections={() => navigate('connections', null)}
+            onNavigateToConnections={() => onNavigate('connections', null)}
           />
 
           {/* Scrollable tab content */}
@@ -594,7 +794,7 @@ export default function App() {
               'flex-1 min-h-0 custom-scrollbar pb-16 md:pb-0 overflow-y-auto',
               activeTab === 'research' && 'lg:overflow-hidden'
             )}
-            onRefresh={handleManualRefresh}
+            onRefresh={onManualRefresh}
             isRefreshing={isRefreshing}
             disabled={!['overview', 'transactions', 'performance'].includes(activeTab)}
           >
@@ -614,18 +814,18 @@ export default function App() {
                     cashBalance={cashBalance}
                     totalPortfolioValue={totalPortfolioValue}
                     isInitialPricesLoading={isInitialPricesLoading}
-                    onDeleteHolding={handleDeleteHolding}
-                    onSelectAsset={setSelectedAsset}
-                    onResearchTicker={(ticker) => navigate('research', ticker)}
-                    onNavigateToConnections={() => navigate('connections', null)}
+                    onDeleteHolding={onDeleteHolding}
+                    onSelectAsset={onSelectAsset}
+                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
+                    onNavigateToConnections={() => onNavigate('connections', null)}
                   />
                 )}
                 {activeTab === 'transactions' && (
                   <TransactionsTab
                     transactions={transactions}
-                    onDelete={handleDeleteTransaction}
-                    onExport={handleExport}
-                    onClearAll={handleClearAll}
+                    onDelete={onDeleteTransaction}
+                    onExport={onExport}
+                    onClearAll={onClearAll}
                   />
                 )}
                 {activeTab === 'performance' && (
@@ -637,8 +837,8 @@ export default function App() {
                     snapshots={snapshots}
                     isSnapshotsLoading={isSnapshotsLoading}
                     isCapturingSnapshot={isCapturingSnapshot}
-                    onCaptureSnapshot={captureSnapshot}
-                    onResearchTicker={(ticker) => navigate('research', ticker)}
+                    onCaptureSnapshot={onCaptureSnapshot}
+                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
                     isInitialPricesLoading={isInitialPricesLoading}
                   />
                 )}
@@ -674,8 +874,8 @@ export default function App() {
                 {activeTab === 'research' && (
                   <ResearchTab
                     holdings={holdings}
-                    initialTicker={researchTicker}
-                    onTickerChange={(ticker) => navigate('research', ticker)}
+                    initialTicker={activeTab === 'research' ? routeTicker : null}
+                    onTickerChange={(ticker) => onNavigate('research', ticker)}
                   />
                 )}
                 {activeTab === 'connections' && (
@@ -683,22 +883,26 @@ export default function App() {
                     credentials={snaptrade.credentials}
                     accounts={snaptrade.accounts}
                     lastSyncedAt={snaptrade.lastSyncedAt}
+                    cashSource={cashSource}
+                    cashSyncedAt={cashSyncedAt}
                     isSyncing={snaptrade.isSyncing}
                     syncError={snaptrade.syncError}
                     onRegister={snaptrade.register}
                     onGetConnectUrl={snaptrade.getConnectUrl}
-                    onSync={() => snaptrade.sync(syncFromSnaptrade)}
+                    onSync={onSyncSnaptrade}
                     onDisconnect={snaptrade.disconnect}
                     onClearApiKeys={snaptrade.clearApiKeys}
-                    onShowCsvImport={() => setShowImportGuide(true)}
+                    onShowCsvImport={() => onSetShowImportGuide(true)}
                   />
                 )}
                 {activeTab === 'earnings-prep' && (
                   <EarningsPrepTab
                     holdings={holdings}
                     stories={stories}
-                    onSaveStory={saveStory}
-                    onDeleteStory={deleteStory}
+                    onSaveStory={onSaveStory}
+                    onDeleteStory={onDeleteStory}
+                    initialTicker={activeTab === 'earnings-prep' ? routeTicker : null}
+                    onTickerChange={(ticker) => onNavigate('earnings-prep', ticker)}
                   />
                 )}
               </motion.div>
@@ -708,7 +912,7 @@ export default function App() {
 
         <MobileBottomNav
           activeTab={activeTab}
-          onTabChange={(tab) => navigate(tab, null)}
+          onTabChange={(tab) => onNavigate(tab, null)}
           connectionStatus={connectionStatus}
         />
 
@@ -716,7 +920,7 @@ export default function App() {
           <ConfirmDialog
             message={confirmAction.message}
             onConfirm={confirmAction.onConfirm}
-            onCancel={() => setConfirmAction(null)}
+            onCancel={onClearConfirmAction}
           />
         )}
 
@@ -725,29 +929,43 @@ export default function App() {
             ticker={selectedAsset}
             stockData={stockPrices[selectedAsset]}
             transactions={transactions}
-            onClose={() => setSelectedAsset(null)}
+            onClose={() => onSelectAsset(null)}
           />
         )}
 
         {showCashModal && (
           <CashBalanceModal
             currentBalance={cashBalance}
-            onSave={async (amount) => { await setCashBalance(amount); setShowCashModal(false); }}
-            onClose={() => setShowCashModal(false)}
+            cashSource={cashSource}
+            onSave={async (amount) => { await onSetCashBalance(amount); onSetShowCashModal(false); }}
+            onClose={() => onSetShowCashModal(false)}
           />
         )}
 
         {showImportGuide && (
           <ImportGuidePanel
-            onClose={() => setShowImportGuide(false)}
-            onImportTransactions={async (txs) => { await bulkImportTransactions(txs); }}
-            onSetCash={async (amount) => { await setCashBalance(amount); }}
+            onClose={() => onSetShowImportGuide(false)}
+            onImportTransactions={async (txs) => { await onBulkImportTransactions(txs); }}
+            onSetCash={async (amount) => { await onSetCashBalance(amount); }}
             existingHoldings={holdings}
           />
         )}
+
+        <CommandPalette
+          isOpen={isCommandPaletteOpen}
+          onClose={() => setIsCommandPaletteOpen(false)}
+          holdings={holdings}
+          hasSnaptradeAccounts={snaptrade.accounts.length > 0}
+          onNavigateTab={(tab) => onNavigate(tab, null)}
+          onResearchTicker={(ticker) => onNavigate('research', ticker)}
+          onEarningsTicker={(ticker) => onNavigate('earnings-prep', ticker)}
+          onTogglePrivacy={onTogglePrivacy}
+          onCycleCurrency={cycleCurrency}
+          onRefreshPrices={onManualRefresh}
+          onCaptureSnapshot={() => { void onCaptureSnapshot(); }}
+          onSyncSnaptrade={() => { void onSyncSnaptrade(); }}
+          onEditCash={() => onSetShowCashModal(true)}
+        />
       </div>
-    </PrivacyContext.Provider>
-    </CurrencyProvider>
-    </ErrorBoundary>
   );
 }

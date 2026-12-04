@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Holding, EarningsStory, SaveStoryInput } from '../../types';
 import TickerLogo from '../shared/TickerLogo';
 import TickerStoriesView from '../earnings-prep/TickerStoriesView';
@@ -8,6 +8,13 @@ interface Props {
   stories: EarningsStory[];
   onSaveStory: (story: SaveStoryInput) => Promise<void>;
   onDeleteStory: (id: string) => Promise<void>;
+  initialTicker?: string | null;
+  onTickerChange?: (ticker: string | null) => void;
+}
+
+function normalizeTicker(ticker?: string | null): string | null {
+  const normalized = ticker?.trim().toUpperCase();
+  return normalized ? normalized : null;
 }
 
 function TickerCard({ ticker, count, dimmed, onClick }: { ticker: string; count: number; dimmed: boolean; onClick: () => void }) {
@@ -25,8 +32,30 @@ function TickerCard({ ticker, count, dimmed, onClick }: { ticker: string; count:
   );
 }
 
-export default function EarningsPrepTab({ holdings, stories, onSaveStory, onDeleteStory }: Props) {
-  const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
+export default function EarningsPrepTab({
+  holdings,
+  stories,
+  onSaveStory,
+  onDeleteStory,
+  initialTicker,
+  onTickerChange,
+}: Props) {
+  const [selectedTicker, setSelectedTicker] = useState<string | null>(() => normalizeTicker(initialTicker));
+
+  useEffect(() => {
+    setSelectedTicker(normalizeTicker(initialTicker));
+  }, [initialTicker]);
+
+  const handleSelectTicker = (ticker: string) => {
+    const normalized = normalizeTicker(ticker);
+    setSelectedTicker(normalized);
+    onTickerChange?.(normalized);
+  };
+
+  const handleBack = () => {
+    setSelectedTicker(null);
+    onTickerChange?.(null);
+  };
 
   const holdingTickers = new Set(holdings.map((h) => h.ticker));
   const archivedTickers = [...new Set(stories.map((s) => s.ticker))].filter((t) => !holdingTickers.has(t));
@@ -34,12 +63,13 @@ export default function EarningsPrepTab({ holdings, stories, onSaveStory, onDele
   if (selectedTicker) {
     return (
       <TickerStoriesView
+        key={selectedTicker}
         ticker={selectedTicker}
         stories={stories.filter((s) => s.ticker === selectedTicker)}
         canAddStory={holdingTickers.has(selectedTicker)}
         onSave={onSaveStory}
         onDelete={onDeleteStory}
-        onBack={() => setSelectedTicker(null)}
+        onBack={handleBack}
       />
     );
   }
@@ -65,7 +95,7 @@ export default function EarningsPrepTab({ holdings, stories, onSaveStory, onDele
               ticker={h.ticker}
               count={stories.filter((s) => s.ticker === h.ticker).length}
               dimmed={false}
-              onClick={() => setSelectedTicker(h.ticker)}
+              onClick={() => handleSelectTicker(h.ticker)}
             />
           ))}
         </div>
@@ -81,7 +111,7 @@ export default function EarningsPrepTab({ holdings, stories, onSaveStory, onDele
                 ticker={ticker}
                 count={stories.filter((s) => s.ticker === ticker).length}
                 dimmed
-                onClick={() => setSelectedTicker(ticker)}
+                onClick={() => handleSelectTicker(ticker)}
               />
             ))}
           </div>

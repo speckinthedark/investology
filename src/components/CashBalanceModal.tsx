@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Loader2 } from 'lucide-react';
+import { Info, Loader2 } from 'lucide-react';
 
 interface Props {
   currentBalance: number;
+  cashSource?: 'snaptrade' | 'manual' | null;
   onSave: (amount: number) => Promise<void>;
   onClose: () => void;
 }
 
-export default function CashBalanceModal({ currentBalance, onSave, onClose }: Props) {
+export default function CashBalanceModal({ currentBalance, cashSource, onSave, onClose }: Props) {
   const [value, setValue] = useState(currentBalance > 0 ? currentBalance.toFixed(2) : '');
   const [saving, setSaving] = useState(false);
 
@@ -39,9 +40,18 @@ export default function CashBalanceModal({ currentBalance, onSave, onClose }: Pr
           onClick={(e) => e.stopPropagation()}
         >
           <h3 className="text-xl font-bold mb-1 text-white">Cash Balance</h3>
-          <p className="text-xs text-zinc-500 mb-6 leading-relaxed">
+          <p className={cashSource === 'snaptrade' ? 'text-xs text-zinc-500 mb-4 leading-relaxed' : 'text-xs text-zinc-500 mb-6 leading-relaxed'}>
             Set your current available cash (USD). This is displayed separately and does not affect portfolio performance calculations.
           </p>
+
+          {cashSource === 'snaptrade' && (
+            <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-violet-500/20 bg-violet-500/10 px-3 py-2.5 text-xs text-violet-200/90 leading-relaxed">
+              <Info className="w-4 h-4 text-violet-400 shrink-0 mt-0.5" />
+              <span>
+                Auto-synced from SnapTrade. Manual edits will be overwritten on your next brokerage sync.
+              </span>
+            </div>
+          )}
 
           <div className="relative mb-6">
             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-400 font-bold text-sm select-none">$</span>

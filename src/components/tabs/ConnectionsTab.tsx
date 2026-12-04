@@ -8,6 +8,8 @@ interface Props {
   credentials: { clientId: string; consumerKey: string; snaptradeUserId: string; userSecret: string } | null;
   accounts: SnaptradeAccount[];
   lastSyncedAt: string | null;
+  cashSource?: 'snaptrade' | 'manual' | null;
+  cashSyncedAt?: string | null;
   isSyncing: boolean;
   syncError: boolean;
   onRegister: (clientId: string, consumerKey: string) => Promise<void>;
@@ -25,7 +27,7 @@ function fmtDatetime(iso: string): string {
 }
 
 export default function ConnectionsTab({
-  credentials, accounts, lastSyncedAt, isSyncing, syncError,
+  credentials, accounts, lastSyncedAt, cashSource, cashSyncedAt, isSyncing, syncError,
   onRegister, onGetConnectUrl, onSync, onDisconnect, onClearApiKeys, onShowCsvImport,
 }: Props) {
   const [isConnecting, setIsConnecting] = useState(false);
@@ -79,6 +81,21 @@ export default function ConnectionsTab({
           <h1 className="text-lg font-bold text-white tracking-tight">Brokerage Connections</h1>
           {lastSyncedAt && !isEmpty && (
             <p className="text-[11px] text-zinc-500 mt-0.5">Last synced {fmtDatetime(lastSyncedAt)}</p>
+          )}
+          {!isEmpty && (
+            <p className="text-[11px] text-zinc-500 mt-0.5 flex items-center gap-1.5">
+              <span
+                className={cn(
+                  'w-1.5 h-1.5 rounded-full inline-block shrink-0',
+                  cashSource === 'snaptrade' ? 'bg-emerald-500' : 'bg-zinc-500',
+                )}
+              />
+              <span>
+                {cashSource === 'snaptrade'
+                  ? `Cash auto-synced${cashSyncedAt ? ` · ${fmtDatetime(cashSyncedAt)}` : ''}`
+                  : 'Cash manual fallback'}
+              </span>
+            </p>
           )}
           {syncError && (
             <p className="text-[11px] text-amber-400 mt-0.5">Last sync failed — try syncing again</p>

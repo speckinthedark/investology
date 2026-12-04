@@ -19,16 +19,26 @@ test('parseUrlState defaults missing or invalid tab to overview with null ticker
   assert.deepEqual(parseUrlState('?tab=bogus&ticker=NVDA'), { tab: 'overview', ticker: null });
 });
 
-test('parseUrlState preserves uppercase ticker only on research tab', () => {
+test('parseUrlState preserves uppercase ticker only on research and earnings-prep tabs', () => {
   assert.deepEqual(parseUrlState('?tab=research&ticker=nvda'), { tab: 'research', ticker: 'NVDA' });
-  assert.deepEqual(parseUrlState('?tab=performance&ticker=NVDA'), { tab: 'performance', ticker: null });
+  assert.deepEqual(parseUrlState('?tab=earnings-prep&ticker=nvda'), { tab: 'earnings-prep', ticker: 'NVDA' });
+  assert.deepEqual(parseUrlState('?tab=earnings-prep&ticker=%20%20'), { tab: 'earnings-prep', ticker: null });
   assert.deepEqual(parseUrlState('?tab=research&ticker=%20%20'), { tab: 'research', ticker: null });
+  for (const nonTickerTab of ['overview', 'transactions', 'performance', 'connections', 'deep-dive']) {
+    assert.deepEqual(parseUrlState(`?tab=${nonTickerTab}&ticker=NVDA`), { tab: nonTickerTab, ticker: null });
+  }
 });
 
-test('buildUrlSearch keeps overview clean and encodes research ticker', () => {
+test('buildUrlSearch keeps overview clean and encodes ticker only for research and earnings-prep', () => {
   assert.equal(buildUrlSearch('overview', null), '');
   assert.equal(buildUrlSearch('overview', 'NVDA'), '');
   assert.equal(buildUrlSearch('performance', null), '?tab=performance');
+  assert.equal(buildUrlSearch('performance', 'NVDA'), '?tab=performance');
+  assert.equal(buildUrlSearch('transactions', 'NVDA'), '?tab=transactions');
+  assert.equal(buildUrlSearch('connections', 'NVDA'), '?tab=connections');
+  assert.equal(buildUrlSearch('deep-dive', 'NVDA'), '?tab=deep-dive');
   assert.equal(buildUrlSearch('research', null), '?tab=research');
   assert.equal(buildUrlSearch('research', 'aapl'), '?tab=research&ticker=AAPL');
+  assert.equal(buildUrlSearch('earnings-prep', null), '?tab=earnings-prep');
+  assert.equal(buildUrlSearch('earnings-prep', 'aapl'), '?tab=earnings-prep&ticker=AAPL');
 });
