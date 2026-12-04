@@ -1,0 +1,827 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseEdgarCompanyFacts,
+  extractLatestFilingDateFromSubmissions,
+  fetchTickerCik,
+  fetchLatestFilingDate,
+  fetchEdgarFundamentals,
+} from '../server/edgar.ts';
+
+function makeFact(overrides: {
+  start?: string;
+  end: string;
+  val: number;
+  form: string;
+  filed: string;
+  fy?: number;
+  fp?: string;
+}) {
+  return {
+    accn: '0000000000-00-000000',
+    fy: overrides.fy ?? Number(overrides.end.slice(0, 4)),
+    fp: overrides.fp ?? (overrides.form.startsWith('10-Q') ? 'Q1' : 'FY'),
+    ...overrides,
+  };
+}
+
+test('parseEdgarCompanyFacts filters annual 330-400d durations, buckets by end date (not entry.fy), prefers latest filed restatement, and merges tag transitions', () => {
+  const rawFacts = {
+    cik: 320193,
+    entityName: 'Example Corp',
+    facts: {
+      'us-gaap': {
+        SalesRevenueNet: {
+          units: {
+            USD: [
+              // Older year using legacy revenue tag
+              makeFact({
+                start: '2021-01-01',
+                end: '2021-12-31',
+                val: 80_000_000_000,
+                form: '10-K',
+                filed: '2022-02-15',
+                fy: 2021,
+              }),
+            ],
+          },
+        },
+        RevenueFromContractWithCustomerExcludingAssessedTax: {
+          units: {
+            USD: [
+              // 90-day quarterly entry erroneously inside a 10-K -> MUST be ignored for annuals
+              makeFact({
+                start: '2024-10-01',
+                end: '2024-12-31',
+                val: 35_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+                fy: 2024,
+              }),
+              // Comparative 2022 row inside 2024 10-K carrying fy: 2024 -> MUST bucket to 2022!
+              makeFact({
+                start: '2022-01-01',
+                end: '2022-12-31',
+                val: 90_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+                fy: 2024,
+              }),
+              // Original 2023 10-K filing
+              makeFact({
+                start: '2023-01-01',
+                end: '2023-12-31',
+                val: 100_000_000_000,
+                form: '10-K',
+                filed: '2024-02-18',
+                fy: 2023,
+              }),
+              // Restated comparative 2023 row inside 2024 10-K carrying fy: 2024 -> MUST overwrite 2023 (NOT 2024!)
+              makeFact({
+                start: '2023-01-01',
+                end: '2023-12-31',
+                val: 102_500_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+                fy: 2024,
+              }),
+              // FY2024 row
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 120_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+                fy: 2024,
+              }),
+            ],
+          },
+        },
+        GrossProfit: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 72_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        OperatingIncomeLoss: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 40_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        NetIncomeLoss: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 30_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+              // Amended 10-K/A with newer filed date -> MUST win
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 31_200_000_000,
+                form: '10-K/A',
+                filed: '2025-03-10',
+              }),
+            ],
+          },
+        },
+        EarningsPerShareDiluted: {
+          units: {
+            'USD/shares': [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 6.24,
+                form: '10-K/A',
+                filed: '2025-03-10',
+              }),
+            ],
+          },
+        },
+        NetCashProvidedByUsedInOperatingActivities: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 45_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        NetCashProvidedByUsedInInvestingActivities: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: -15_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        NetCashProvidedByUsedInFinancingActivities: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: -20_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        PaymentsToAcquirePropertyPlantAndEquipment: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 10_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        ShareBasedCompensation: {
+          units: {
+            USD: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 4_500_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        CashAndCashEquivalentsAtCarryingValue: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2024-12-31',
+                val: 18_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        ShortTermInvestments: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2024-12-31',
+                val: 7_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        LongTermDebtNoncurrent: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2024-12-31',
+                val: 12_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        LongTermDebtCurrent: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2024-12-31',
+                val: 3_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        Assets: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2024-12-31',
+                val: 200_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        Liabilities: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2024-12-31',
+                val: 80_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+        WeightedAverageNumberOfDilutedSharesOutstanding: {
+          units: {
+            shares: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 5_000_000_000,
+                form: '10-K',
+                filed: '2025-02-20',
+              }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'EXMP');
+  assert.ok(parsed);
+  assert.equal(parsed.ticker, 'EXMP');
+  assert.equal(parsed.source, 'edgar');
+  assert.equal(parsed.reportedCurrency, 'USD');
+  assert.equal(parsed.latestFilingDate, '2025-03-10');
+
+  assert.deepEqual(
+    parsed.annuals.map((a) => a.fiscalYear),
+    [2021, 2022, 2023, 2024],
+  );
+
+  const fy21 = parsed.annuals[0];
+  const fy22 = parsed.annuals[1];
+  const fy23 = parsed.annuals[2];
+  const fy24 = parsed.annuals[3];
+
+  assert.equal(fy21.revenue, 80_000_000_000);
+  assert.equal(fy22.revenue, 90_000_000_000);
+  assert.equal(fy23.revenue, 102_500_000_000);
+  assert.equal(fy24.revenue, 120_000_000_000);
+  assert.equal(fy24.grossProfit, 72_000_000_000);
+  assert.equal(fy24.operatingIncome, 40_000_000_000);
+  assert.equal(fy24.netIncome, 31_200_000_000);
+  assert.equal(fy24.eps, 6.24);
+  assert.equal(fy24.operatingCashFlow, 45_000_000_000);
+  assert.equal(fy24.investingCashFlow, -15_000_000_000);
+  assert.equal(fy24.financingCashFlow, -20_000_000_000);
+  assert.equal(fy24.capex, 10_000_000_000);
+  assert.equal(fy24.freeCashFlow, 35_000_000_000);
+  assert.equal(fy24.stockBasedCompensation, 4_500_000_000);
+  assert.equal(fy24.cashAndEquivalents, 25_000_000_000);
+  assert.equal(fy24.totalDebt, 15_000_000_000);
+  assert.equal(fy24.totalAssets, 200_000_000_000);
+  assert.equal(fy24.totalLiabilities, 80_000_000_000);
+  assert.equal(fy24.dilutedShares, 5_000_000_000);
+});
+
+test('parseEdgarCompanyFacts extracts standalone 70-115d 10-Q quarters and excludes 6M/9M YTD cumulative rows', () => {
+  const rawFacts = {
+    facts: {
+      'us-gaap': {
+        Revenues: {
+          units: {
+            USD: [
+              // Q1 standalone (90d)
+              makeFact({
+                start: '2025-01-01',
+                end: '2025-03-31',
+                val: 10_000_000_000,
+                form: '10-Q',
+                filed: '2025-05-01',
+                fp: 'Q1',
+              }),
+              // Q2 standalone (91d)
+              makeFact({
+                start: '2025-04-01',
+                end: '2025-06-30',
+                val: 11_000_000_000,
+                form: '10-Q',
+                filed: '2025-08-01',
+                fp: 'Q2',
+              }),
+              // Q2 6M YTD (~181d) -> MUST be excluded!
+              makeFact({
+                start: '2025-01-01',
+                end: '2025-06-30',
+                val: 21_000_000_000,
+                form: '10-Q',
+                filed: '2025-08-01',
+                fp: 'Q2',
+              }),
+              // Q2 amended standalone -> MUST win over original Q2
+              makeFact({
+                start: '2025-04-01',
+                end: '2025-06-30',
+                val: 11_250_000_000,
+                form: '10-Q/A',
+                filed: '2025-08-15',
+                fp: 'Q2',
+              }),
+              // Q3 standalone (92d)
+              makeFact({
+                start: '2025-07-01',
+                end: '2025-09-30',
+                val: 12_000_000_000,
+                form: '10-Q',
+                filed: '2025-11-01',
+                fp: 'Q3',
+              }),
+              // Q3 9M YTD (~273d) -> MUST be excluded!
+              makeFact({
+                start: '2025-01-01',
+                end: '2025-09-30',
+                val: 33_250_000_000,
+                form: '10-Q',
+                filed: '2025-11-01',
+                fp: 'Q3',
+              }),
+            ],
+          },
+        },
+        Assets: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2025-09-30',
+                val: 95_000_000_000,
+                form: '10-Q',
+                filed: '2025-11-01',
+              }),
+            ],
+          },
+        },
+        CashAndCashEquivalentsAtCarryingValue: {
+          units: {
+            USD: [
+              makeFact({
+                end: '2025-09-30',
+                val: 14_000_000_000,
+                form: '10-Q',
+                filed: '2025-11-01',
+              }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'QCORP');
+  assert.ok(parsed);
+  assert.equal(parsed.quarterlies.length, 3);
+  assert.deepEqual(
+    parsed.quarterlies.map((q) => ({ label: q.label, date: q.date, revenue: q.revenue })),
+    [
+      { label: 'Q1 25', date: '2025-03-31', revenue: 10_000_000_000 },
+      { label: 'Q2 25', date: '2025-06-30', revenue: 11_250_000_000 },
+      { label: 'Q3 25', date: '2025-09-30', revenue: 12_000_000_000 },
+    ],
+  );
+  assert.equal(parsed.quarterlies[2].totalAssets, 95_000_000_000);
+  assert.equal(parsed.quarterlies[2].cashAndEquivalents, 14_000_000_000);
+});
+
+test('parseEdgarCompanyFacts supports ifrs-full tags and non-USD EUR units for foreign 20-F ADRs', () => {
+  const rawFacts = {
+    facts: {
+      'ifrs-full': {
+        Revenue: {
+          units: {
+            EUR: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 28_263_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        GrossProfit: {
+          units: {
+            EUR: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 14_500_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        ProfitLossFromOperatingActivities: {
+          units: {
+            EUR: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 9_000_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        ProfitLoss: {
+          units: {
+            EUR: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 7_572_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        DilutedEarningsLossPerShare: {
+          units: {
+            'EUR/shares': [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 19.24,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        CashFlowsFromUsedInOperatingActivities: {
+          units: {
+            EUR: [
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: 11_167_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities: {
+          units: {
+            EUR: [
+              // IFRS often reports capex as negative cash outflow; capex should be positive magnitude and FCF = OCF - |capex|
+              makeFact({
+                start: '2024-01-01',
+                end: '2024-12-31',
+                val: -2_083_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        CashAndCashEquivalents: {
+          units: {
+            EUR: [
+              makeFact({
+                end: '2024-12-31',
+                val: 12_740_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        Borrowings: {
+          units: {
+            EUR: [
+              makeFact({
+                end: '2024-12-31',
+                val: 4_600_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        Assets: {
+          units: {
+            EUR: [
+              makeFact({
+                end: '2024-12-31',
+                val: 48_500_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+        Liabilities: {
+          units: {
+            EUR: [
+              makeFact({
+                end: '2024-12-31',
+                val: 30_000_000_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+      },
+      dei: {
+        EntityCommonStockSharesOutstanding: {
+          units: {
+            shares: [
+              makeFact({
+                end: '2024-12-31',
+                val: 393_500_000,
+                form: '20-F',
+                filed: '2025-03-05',
+              }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'ASML');
+  assert.ok(parsed);
+  assert.equal(parsed.reportedCurrency, 'EUR');
+  assert.equal(parsed.annuals.length, 1);
+
+  const fy24 = parsed.annuals[0];
+  assert.equal(fy24.fiscalYear, 2024);
+  assert.equal(fy24.revenue, 28_263_000_000);
+  assert.equal(fy24.operatingIncome, 9_000_000_000);
+  assert.equal(fy24.netIncome, 7_572_000_000);
+  assert.equal(fy24.eps, 19.24);
+  assert.equal(fy24.operatingCashFlow, 11_167_000_000);
+  assert.equal(fy24.capex, 2_083_000_000);
+  assert.equal(fy24.freeCashFlow, 11_167_000_000 - 2_083_000_000);
+  assert.equal(fy24.cashAndEquivalents, 12_740_000_000);
+  assert.equal(fy24.totalDebt, 4_600_000_000);
+  assert.equal(fy24.dilutedShares, 393_500_000);
+});
+
+test('parseEdgarCompanyFacts caps annuals to latest 15 years and quarterlies to latest 20 quarters ascending', () => {
+  const annualFacts = [];
+  for (let year = 2008; year <= 2025; year += 1) {
+    annualFacts.push(
+      makeFact({
+        start: `${year}-01-01`,
+        end: `${year}-12-31`,
+        val: year * 1_000_000,
+        form: '10-K',
+        filed: `${year + 1}-02-15`,
+      }),
+    );
+  }
+
+  const quarterlyFacts = [];
+  for (let year = 2020; year <= 2025; year += 1) {
+    const quarters: [string, string][] = [
+      [`${year}-01-01`, `${year}-03-31`],
+      [`${year}-04-01`, `${year}-06-30`],
+      [`${year}-07-01`, `${year}-09-30`],
+      [`${year}-10-01`, `${year}-12-31`],
+    ];
+    for (const [start, end] of quarters) {
+      quarterlyFacts.push(
+        makeFact({
+          start,
+          end,
+          val: 500_000_000,
+          form: '10-Q',
+          filed: `${year}-11-01`,
+        }),
+      );
+    }
+  }
+
+  const parsed = parseEdgarCompanyFacts(
+    {
+      facts: {
+        'us-gaap': {
+          Revenues: {
+            units: {
+              USD: [...annualFacts, ...quarterlyFacts],
+            },
+          },
+        },
+      },
+    },
+    'LONG',
+  );
+
+  assert.ok(parsed);
+  assert.equal(parsed.annuals.length, 15);
+  assert.equal(parsed.annuals[0].fiscalYear, 2011);
+  assert.equal(parsed.annuals[14].fiscalYear, 2025);
+
+  assert.equal(parsed.quarterlies.length, 20);
+  assert.equal(parsed.quarterlies[0].date, '2021-03-31');
+  assert.equal(parsed.quarterlies[19].date, '2025-12-31');
+});
+
+test('extractLatestFilingDateFromSubmissions returns newest 10-K/10-K/A/20-F/10-Q filingDate and ignores 8-K and Form 4', () => {
+  const submissions = {
+    filings: {
+      recent: {
+        form: ['8-K', '4', '10-Q', '10-K/A', '20-F', '10-K'],
+        filingDate: [
+          '2025-12-01', // 8-K -> ignore
+          '2025-11-28', // Form 4 -> ignore
+          '2025-10-30', // 10-Q -> newest allowed!
+          '2025-03-15',
+          '2024-03-01',
+          '2025-02-20',
+        ],
+      },
+    },
+  };
+
+  assert.equal(extractLatestFilingDateFromSubmissions(submissions), '2025-10-30');
+  assert.equal(extractLatestFilingDateFromSubmissions({ filings: { recent: { form: ['8-K'], filingDate: ['2025-12-01'] } } }), null);
+  assert.equal(extractLatestFilingDateFromSubmissions(null), null);
+});
+
+test('fetchTickerCik normalizes BRK-B / BRK.B, sends custom SEC User-Agent, and caches per fetchImpl', async () => {
+  let calls = 0;
+  let capturedUrl = '';
+  let capturedHeaders: Record<string, string> = {};
+
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls += 1;
+    capturedUrl = String(input);
+    capturedHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+    return new Response(
+      JSON.stringify({
+        '0': { cik_str: 1067983, ticker: 'BRK-B', title: 'BERKSHIRE HATHAWAY INC' },
+        '1': { cik_str: 320193, ticker: 'AAPL', title: 'Apple Inc.' },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const [cikDot, cikDash] = await Promise.all([
+    fetchTickerCik('BRK.B', fakeFetch),
+    fetchTickerCik('brk-b', fakeFetch),
+  ]);
+
+  assert.equal(cikDot, '0001067983');
+  assert.equal(cikDash, '0001067983');
+  assert.equal(calls, 1, 'concurrent calls should share one in-flight fetch');
+  assert.equal(capturedUrl, 'https://www.sec.gov/files/company_tickers.json');
+  assert.ok(capturedHeaders['user-agent']?.includes('StockPulseTracker') || Boolean(process.env.SEC_USER_AGENT));
+  assert.equal(capturedHeaders['accept-encoding'], 'gzip');
+
+  // Subsequent lookup uses cached map
+  const aaplCik = await fetchTickerCik('AAPL', fakeFetch);
+  assert.equal(aaplCik, '0000320193');
+  assert.equal(calls, 1);
+
+  const missing = await fetchTickerCik('UNKNOWN_XYZ', fakeFetch);
+  assert.equal(missing, null);
+});
+
+test('fetchLatestFilingDate and fetchEdgarFundamentals fetch SEC endpoints with padded CIK', async () => {
+  const urls: string[] = [];
+
+  const fakeFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.endsWith('company_tickers.json')) {
+      return new Response(
+        JSON.stringify({ '0': { cik_str: 320193, ticker: 'AAPL', title: 'Apple Inc.' } }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/submissions/CIK0000320193.json')) {
+      return new Response(
+        JSON.stringify({
+          filings: {
+            recent: {
+              form: ['8-K', '10-K'],
+              filingDate: ['2025-11-15', '2025-11-01'],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/companyfacts/CIK0000320193.json')) {
+      return new Response(
+        JSON.stringify({
+          facts: {
+            'us-gaap': {
+              Revenues: {
+                units: {
+                  USD: [
+                    makeFact({
+                      start: '2024-09-29',
+                      end: '2025-09-27',
+                      val: 410_000_000_000,
+                      form: '10-K',
+                      filed: '2025-11-01',
+                    }),
+                  ],
+                },
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const latest = await fetchLatestFilingDate('320193', fakeFetch);
+  assert.equal(latest, '2025-11-01');
+
+  const fundamentals = await fetchEdgarFundamentals('aapl', { fetchImpl: fakeFetch });
+  assert.ok(fundamentals);
+  assert.equal(fundamentals.ticker, 'AAPL');
+  assert.equal(fundamentals.cik, '0000320193');
+  assert.equal(fundamentals.source, 'edgar');
+  assert.equal(fundamentals.latestFilingDate, '2025-11-01');
+  assert.equal(fundamentals.annuals.length, 1);
+  assert.equal(fundamentals.annuals[0].revenue, 410_000_000_000);
+  assert.ok(!Number.isNaN(Date.parse(fundamentals.refreshedAt)));
+  assert.ok(urls.includes('https://data.sec.gov/submissions/CIK0000320193.json'));
+  assert.ok(urls.includes('https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json'));
+});
