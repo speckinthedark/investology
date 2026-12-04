@@ -16,6 +16,8 @@ import type {
   StoredFundamentals,
 } from '../src/types.ts';
 
+export const CURRENT_FUNDAMENTALS_PARSER_VERSION = 2;
+
 const FUNDAMENTALS_COLLECTION = 'fundamentals';
 const MAX_IN_MEMORY_ENTRIES = 150;
 const NON_EDGAR_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
@@ -71,7 +73,11 @@ export interface NormalizedFundamentalsResult {
 export interface StockDetailFinancialPeriods {
   annualRevenue: FinancialPeriod[];
   annualGrossProfit: FinancialPeriod[];
+  annualOperatingIncome: FinancialPeriod[];
   annualNetIncome: FinancialPeriod[];
+  annualEps: FinancialPeriod[];
+  annualDilutedShares: FinancialPeriod[];
+  annualStockBasedCompensation: FinancialPeriod[];
   annualTotalAssets: FinancialPeriod[];
   annualTotalLiabilities: FinancialPeriod[];
   annualNetCash: FinancialPeriod[];
@@ -81,7 +87,11 @@ export interface StockDetailFinancialPeriods {
   annualFreeCashFlow: FinancialPeriod[];
   quarterlyRevenue: FinancialPeriod[];
   quarterlyGrossProfit: FinancialPeriod[];
+  quarterlyOperatingIncome: FinancialPeriod[];
   quarterlyNetIncome: FinancialPeriod[];
+  quarterlyEps: FinancialPeriod[];
+  quarterlyDilutedShares: FinancialPeriod[];
+  quarterlyStockBasedCompensation: FinancialPeriod[];
   quarterlyTotalAssets: FinancialPeriod[];
   quarterlyTotalLiabilities: FinancialPeriod[];
   quarterlyNetCash: FinancialPeriod[];
@@ -268,6 +278,14 @@ function scaleValue(value: number | null, rate: number): number | null {
   return isFiniteNumber(value) ? value * rate : value;
 }
 
+function scaleOptionalValue(
+  value: number | null | undefined,
+  rate: number,
+): number | null | undefined {
+  if (value === undefined) return undefined;
+  return scaleValue(value, rate);
+}
+
 export async function normalizeFundamentalsCurrency(
   stored: StoredFundamentals,
   quoteCurrency: string,
@@ -350,7 +368,11 @@ export async function normalizeFundamentalsCurrency(
     date: row.date,
     revenue: scaleValue(row.revenue, rate),
     grossProfit: scaleValue(row.grossProfit, rate),
+    operatingIncome: scaleOptionalValue(row.operatingIncome, rate),
     netIncome: scaleValue(row.netIncome, rate),
+    eps: scaleOptionalValue(row.eps, rate),
+    dilutedShares: row.dilutedShares,
+    stockBasedCompensation: scaleOptionalValue(row.stockBasedCompensation, rate),
     totalAssets: scaleValue(row.totalAssets, rate),
     totalLiabilities: scaleValue(row.totalLiabilities, rate),
     cashAndEquivalents: scaleValue(row.cashAndEquivalents, rate),
@@ -408,21 +430,39 @@ export async function getOrFetchStoredFundamentals(
 
   const docId = canonicalTicker;
   const forceRefresh = Boolean(opts?.forceRefresh);
+  let staleCached: StoredFundamentals | null = null;
 
   if (!forceRefresh) {
     const cached = await deps.getStored(docId);
     if (cached) {
-      return cached;
+      const needsParserUpgrade =
+        cached.source === 'edgar' &&
+        (cached.parserVersion ?? 1) < CURRENT_FUNDAMENTALS_PARSER_VERSION;
+      if (!needsParserUpgrade) {
+        return cached;
+      }
+      staleCached = cached;
     }
   }
 
+  const effectiveCik = opts?.cik ?? staleCached?.cik ?? undefined;
   const edgar = await safeTierFetch(() =>
-    deps.fetchEdgar(canonicalTicker, opts?.cik ? { cik: opts.cik } : undefined),
+    deps.fetchEdgar(canonicalTicker, effectiveCik ? { cik: effectiveCik } : undefined),
   );
-  if (countUsableAnnualRevenues(edgar) >= MIN_PREFERRED_ANNUAL_REVENUES && edgar) {
+  if (
+    edgar &&
+    (countUsableAnnualRevenues(edgar) >= MIN_PREFERRED_ANNUAL_REVENUES ||
+      (staleCached !== null &&
+        hasUsablePeriods(edgar) &&
+        countUsableAnnualRevenues(edgar) >= countUsableAnnualRevenues(staleCached)))
+  ) {
     const normalizedDoc = withCanonicalTicker(edgar, canonicalTicker);
     await deps.saveStored(docId, normalizedDoc);
     return normalizedDoc;
+  }
+
+  if (staleCached) {
+    return staleCached;
   }
 
   const fmp = await safeTierFetch(() => deps.fetchFmp(canonicalTicker));
@@ -609,7 +649,7 @@ function mapAnnualPeriods(
 
 function mapQuarterlyPeriods(
   quarterlies: QuarterlyFinancials[],
-  getter: (row: QuarterlyFinancials) => number | null,
+  getter: (row: QuarterlyFinancials) => number | null | undefined,
 ): FinancialPeriod[] {
   const result: FinancialPeriod[] = [];
   for (const row of quarterlies) {
@@ -635,7 +675,11 @@ export function storedToStockDetailPeriods(
   return {
     annualRevenue: mapAnnualPeriods(annuals, (r) => r.revenue),
     annualGrossProfit: mapAnnualPeriods(annuals, (r) => r.grossProfit),
+    annualOperatingIncome: mapAnnualPeriods(annuals, (r) => r.operatingIncome),
     annualNetIncome: mapAnnualPeriods(annuals, (r) => r.netIncome),
+    annualEps: mapAnnualPeriods(annuals, (r) => r.eps),
+    annualDilutedShares: mapAnnualPeriods(annuals, (r) => r.dilutedShares),
+    annualStockBasedCompensation: mapAnnualPeriods(annuals, (r) => r.stockBasedCompensation),
     annualTotalAssets: mapAnnualPeriods(annuals, (r) => r.totalAssets),
     annualTotalLiabilities: mapAnnualPeriods(annuals, (r) => r.totalLiabilities),
     annualNetCash: mapAnnualPeriods(annuals, (r) =>
@@ -648,7 +692,14 @@ export function storedToStockDetailPeriods(
 
     quarterlyRevenue: mapQuarterlyPeriods(quarterlies, (r) => r.revenue),
     quarterlyGrossProfit: mapQuarterlyPeriods(quarterlies, (r) => r.grossProfit),
+    quarterlyOperatingIncome: mapQuarterlyPeriods(quarterlies, (r) => r.operatingIncome),
     quarterlyNetIncome: mapQuarterlyPeriods(quarterlies, (r) => r.netIncome),
+    quarterlyEps: mapQuarterlyPeriods(quarterlies, (r) => r.eps),
+    quarterlyDilutedShares: mapQuarterlyPeriods(quarterlies, (r) => r.dilutedShares),
+    quarterlyStockBasedCompensation: mapQuarterlyPeriods(
+      quarterlies,
+      (r) => r.stockBasedCompensation,
+    ),
     quarterlyTotalAssets: mapQuarterlyPeriods(quarterlies, (r) => r.totalAssets),
     quarterlyTotalLiabilities: mapQuarterlyPeriods(quarterlies, (r) => r.totalLiabilities),
     quarterlyNetCash: mapQuarterlyPeriods(quarterlies, (r) =>
@@ -659,6 +710,17 @@ export function storedToStockDetailPeriods(
     quarterlyFinancingCashFlow: mapQuarterlyPeriods(quarterlies, (r) => r.financingCashFlow),
     quarterlyFreeCashFlow: mapQuarterlyPeriods(quarterlies, (r) => r.freeCashFlow),
   };
+}
+
+export function pickPreferredPeriods(
+  primary: FinancialPeriod[] | undefined,
+  fallback: FinancialPeriod[],
+): FinancialPeriod[] {
+  if (!primary || primary.length === 0) return fallback;
+  if (primary.length < 4 && fallback.length > primary.length) {
+    return fallback;
+  }
+  return primary;
 }
 
 function parseQuarterIndex(label: string): number | null {
@@ -843,7 +905,16 @@ function buildYahooStoredFundamentals(
       date,
       revenue: firstFiniteFromRow(row, ['totalRevenue']),
       grossProfit: firstFiniteFromRow(row, ['grossProfit']),
+      operatingIncome: firstFiniteFromRow(row, ['operatingIncome']),
       netIncome: firstFiniteFromRow(row, ['netIncome']),
+      eps: firstFiniteFromRow(row, ['dilutedEPS', 'basicEPS']),
+      dilutedShares: firstFiniteFromRow(row, [
+        'dilutedAverageShares',
+        'basicAverageShares',
+        'ordinarySharesNumber',
+        'shareIssued',
+      ]),
+      stockBasedCompensation: firstFiniteFromRow(row, ['stockBasedCompensation']),
       totalAssets: firstFiniteFromRow(row, ['totalAssets']),
       totalLiabilities: firstFiniteFromRow(row, ['totalLiabilitiesNetMinorityInterest']),
       cashAndEquivalents: firstFiniteFromRow(row, [

@@ -45,8 +45,15 @@ async function fetchStockFromAI(ticker: string): Promise<StockData> {
   return parseValidStockData(data, ticker);
 }
 
-export async function fetchStockDetail(ticker: string): Promise<StockDetail> {
-  const res = await fetch(`/api/stock/detail/${encodeURIComponent(ticker.toUpperCase())}`);
+export async function fetchStockDetail(
+  ticker: string,
+  opts?: { refresh?: boolean },
+): Promise<StockDetail> {
+  const refreshQuery = opts?.refresh ? '?refresh=true' : '';
+  const res = await fetch(
+    `/api/stock/detail/${encodeURIComponent(ticker.toUpperCase())}${refreshQuery}`,
+    opts?.refresh ? { cache: 'no-store' } : undefined,
+  );
   if (res.status === 400) {
     const text = await res.text();
     let msg = 'Ticker not found';

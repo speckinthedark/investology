@@ -19,6 +19,7 @@ import type {
   BenchmarksResponse,
   DeepDiveFundamentals,
   FinancialPeriod,
+  HistoricalAnchors,
   Holding,
 } from './src/types.js';
 import { getAdminServices, type AdminServices } from './server/firebaseAdmin.js';
@@ -27,6 +28,7 @@ import {
   createProductionFundamentalsDeps,
   getOrFetchStoredFundamentals,
   normalizeFundamentalsCurrency,
+  pickPreferredPeriods,
   pickQuarterlyCashFlowPeriods,
   resolveLatestBalanceSheet,
   runDailyFundamentalsRefresh,
@@ -161,6 +163,7 @@ async function startServer() {
   // --- Rich stock detail for Research tab ---
   app.get('/api/stock/detail/:ticker', async (req, res) => {
     const ticker = (req.params.ticker as string).toUpperCase();
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
     try {
       const fifteenYearsAgo = new Date(Date.now() - 15 * 365 * 86400 * 1000).toISOString().split('T')[0];
       const fourYearsAgo    = new Date(Date.now() -  4 * 365 * 86400 * 1000).toISOString().split('T')[0];
@@ -177,7 +180,7 @@ async function startServer() {
         (yahooFinance as any).fundamentalsTimeSeries(ticker, {
           period1: fourYearsAgo, type: 'quarterly', module: 'all',
         }).catch(() => []),
-        getOrFetchStoredFundamentals(fundamentalsDeps, ticker).catch(() => null),
+        getOrFetchStoredFundamentals(fundamentalsDeps, ticker, { forceRefresh }).catch(() => null),
       ]);
 
       const price = (quote as any).regularMarketPrice ?? null;
@@ -194,8 +197,13 @@ async function startServer() {
       const marketCap = (quote as any).marketCap ?? detail.marketCap ?? null;
 
       let storedPeriods: ReturnType<typeof storedToStockDetailPeriods> | null = null;
+      let anchors: HistoricalAnchors | null = null;
+      let reportedCurrency = quoteCurrency;
+      let currencyConvertedFrom: string | null = null;
+      let currencyMismatch = false;
+
       if (storedFundamentals) {
-        const reportedCurrency = (storedFundamentals.reportedCurrency || 'USD').trim().toUpperCase();
+        reportedCurrency = (storedFundamentals.reportedCurrency || 'USD').trim().toUpperCase();
         if (reportedCurrency !== quoteCurrency) {
           const normalized = await normalizeFundamentalsCurrency(
             storedFundamentals,
@@ -204,6 +212,11 @@ async function startServer() {
             price,
             fundamentalsDeps.fetchFxRate,
           );
+          currencyConvertedFrom = normalized.currencyConvertedFrom;
+          currencyMismatch = normalized.currencyMismatch;
+          if (normalized.annuals.length > 0) {
+            anchors = computeHistoricalAnchors(normalized.annuals);
+          }
           if (!normalized.currencyMismatch) {
             storedPeriods = storedToStockDetailPeriods({
               ...storedFundamentals,
@@ -213,6 +226,9 @@ async function startServer() {
           }
         } else {
           storedPeriods = storedToStockDetailPeriods(storedFundamentals);
+          if (storedFundamentals.annuals.length > 0) {
+            anchors = computeHistoricalAnchors(storedFundamentals.annuals);
+          }
         }
       }
 
@@ -220,6 +236,18 @@ async function startServer() {
         primary: FinancialPeriod[] | undefined,
         fallback: FinancialPeriod[],
       ): FinancialPeriod[] => (primary && primary.length > 0 ? primary : fallback);
+
+      const buildFirstAvailableFTSPeriods = (
+        data: any[],
+        fields: string[],
+        mode: 'annual' | 'quarterly',
+      ): FinancialPeriod[] => {
+        for (const field of fields) {
+          const periods = buildFTSPeriods(data, field, mode);
+          if (periods.length > 0) return periods;
+        }
+        return [];
+      };
 
       res.json({
         ticker,
@@ -271,10 +299,25 @@ async function startServer() {
         currentRatio:     finData.currentRatio ?? null,
         quickRatio:       finData.quickRatio ?? null,
 
+        // Metadata & historical anchors
+        currency:                quoteCurrency,
+        reportedCurrency,
+        fundamentalsSource:      storedFundamentals?.source ?? 'yahoo',
+        latestFilingDate:        storedFundamentals?.latestFilingDate ?? null,
+        fundamentalsRefreshedAt: storedFundamentals?.refreshedAt ?? null,
+        currencyConvertedFrom,
+        currencyMismatch,
+        anchors,
+
         // Annual — Income
         annualRevenue:            pickPeriods(storedPeriods?.annualRevenue, buildFTSPeriods(annualFTS, 'totalRevenue', 'annual')),
-        annualGrossProfit:        pickPeriods(storedPeriods?.annualGrossProfit, buildFTSPeriods(annualFTS, 'grossProfit',  'annual')),
+        annualGrossProfit:        pickPreferredPeriods(storedPeriods?.annualGrossProfit, buildFTSPeriods(annualFTS, 'grossProfit',  'annual')),
+        annualOperatingIncome:    pickPreferredPeriods(storedPeriods?.annualOperatingIncome, buildFTSPeriods(annualFTS, 'operatingIncome', 'annual')),
         annualNetIncome:          pickPeriods(storedPeriods?.annualNetIncome, buildFTSPeriods(annualFTS, 'netIncome',    'annual')),
+        // Annual — Per-Share & Dilution
+        annualEps:                    pickPreferredPeriods(storedPeriods?.annualEps, buildFirstAvailableFTSPeriods(annualFTS, ['dilutedEPS', 'basicEPS'], 'annual')),
+        annualDilutedShares:          pickPreferredPeriods(storedPeriods?.annualDilutedShares, buildFirstAvailableFTSPeriods(annualFTS, ['dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber'], 'annual')),
+        annualStockBasedCompensation: pickPreferredPeriods(storedPeriods?.annualStockBasedCompensation, buildFTSPeriods(annualFTS, 'stockBasedCompensation', 'annual')),
         // Annual — Balance Sheet
         annualTotalAssets:        pickPeriods(storedPeriods?.annualTotalAssets, buildFTSPeriods(annualFTS, 'totalAssets',                         'annual')),
         annualTotalLiabilities:   pickPeriods(storedPeriods?.annualTotalLiabilities, buildFTSPeriods(annualFTS, 'totalLiabilitiesNetMinorityInterest', 'annual')),
@@ -286,8 +329,13 @@ async function startServer() {
         annualFreeCashFlow:       pickPeriods(storedPeriods?.annualFreeCashFlow, buildFTSPeriods(annualFTS, 'freeCashFlow',       'annual')),
         // Quarterly — Income
         quarterlyRevenue:           pickPeriods(storedPeriods?.quarterlyRevenue, buildFTSPeriods(quarterlyFTS, 'totalRevenue', 'quarterly')),
-        quarterlyGrossProfit:       pickPeriods(storedPeriods?.quarterlyGrossProfit, buildFTSPeriods(quarterlyFTS, 'grossProfit',  'quarterly')),
+        quarterlyGrossProfit:       pickPreferredPeriods(storedPeriods?.quarterlyGrossProfit, buildFTSPeriods(quarterlyFTS, 'grossProfit',  'quarterly')),
+        quarterlyOperatingIncome:   pickPreferredPeriods(storedPeriods?.quarterlyOperatingIncome, buildFTSPeriods(quarterlyFTS, 'operatingIncome', 'quarterly')),
         quarterlyNetIncome:         pickPeriods(storedPeriods?.quarterlyNetIncome, buildFTSPeriods(quarterlyFTS, 'netIncome',    'quarterly')),
+        // Quarterly — Per-Share & Dilution
+        quarterlyEps:                    pickPreferredPeriods(storedPeriods?.quarterlyEps, buildFirstAvailableFTSPeriods(quarterlyFTS, ['dilutedEPS', 'basicEPS'], 'quarterly')),
+        quarterlyDilutedShares:          pickPreferredPeriods(storedPeriods?.quarterlyDilutedShares, buildFirstAvailableFTSPeriods(quarterlyFTS, ['dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber'], 'quarterly')),
+        quarterlyStockBasedCompensation: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyStockBasedCompensation, buildFTSPeriods(quarterlyFTS, 'stockBasedCompensation', 'quarterly')),
         // Quarterly — Balance Sheet
         quarterlyTotalAssets:       pickPeriods(storedPeriods?.quarterlyTotalAssets, buildFTSPeriods(quarterlyFTS, 'totalAssets',                         'quarterly')),
         quarterlyTotalLiabilities:  pickPeriods(storedPeriods?.quarterlyTotalLiabilities, buildFTSPeriods(quarterlyFTS, 'totalLiabilitiesNetMinorityInterest', 'quarterly')),

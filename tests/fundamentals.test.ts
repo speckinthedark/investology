@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AnnualFinancials, QuarterlyFinancials, StoredFundamentals } from '../src/types.ts';
 import {
+  CURRENT_FUNDAMENTALS_PARSER_VERSION,
   computeHistoricalAnchors,
   createProductionFundamentalsDeps,
   getOrFetchStoredFundamentals,
   hasConsecutiveQuarters,
   normalizeFundamentalsCurrency,
+  pickPreferredPeriods,
   pickQuarterlyCashFlowPeriods,
   resolveLatestBalanceSheet,
   runDailyFundamentalsRefresh,
@@ -69,6 +71,7 @@ function makeStored(overrides: Partial<StoredFundamentals> = {}): StoredFundamen
   return {
     ticker: 'AAPL',
     source: 'edgar',
+    parserVersion: 2,
     cik: '0000320193',
     reportedCurrency: 'USD',
     latestFilingDate: '2025-11-01',
@@ -889,4 +892,212 @@ test('pickQuarterlyCashFlowPeriods prefers consecutive Yahoo fallback over spars
   assert.deepEqual(pickQuarterlyCashFlowPeriods(consecutiveEdgar, consecutiveYahoo), consecutiveEdgar);
   assert.deepEqual(pickQuarterlyCashFlowPeriods(sparseEdgar, []), sparseEdgar);
   assert.deepEqual(pickQuarterlyCashFlowPeriods([], consecutiveYahoo), consecutiveYahoo);
+});
+
+test('getOrFetchStoredFundamentals auto-upgrades v1/unversioned EDGAR cached docs to v2, keeps v2 cached, and falls back to v1 on SEC outage', async () => {
+  assert.equal(CURRENT_FUNDAMENTALS_PARSER_VERSION, 2);
+
+  // 1. Unversioned EDGAR cached doc -> triggers re-fetch and persists v2
+  const v1Unversioned = makeStored({
+    ticker: 'GOOGL',
+    source: 'edgar',
+    parserVersion: undefined,
+    cik: '0001652044',
+    annuals: [
+      makeAnnual(2022, { grossProfit: null }),
+      makeAnnual(2023, { grossProfit: null }),
+      makeAnnual(2024, { grossProfit: null }),
+    ],
+  });
+  const v2Upgraded = makeStored({
+    ticker: 'GOOGL',
+    source: 'edgar',
+    parserVersion: 2,
+    cik: '0001652044',
+    annuals: [
+      makeAnnual(2022, { grossProfit: 150_000 }),
+      makeAnnual(2023, { grossProfit: 170_000 }),
+      makeAnnual(2024, { grossProfit: 200_000 }),
+    ],
+  });
+
+  const store = new Map<string, StoredFundamentals>([['GOOGL', v1Unversioned]]);
+  let edgarCalls = 0;
+  let capturedCik: string | null | undefined = null;
+  let saveCalls = 0;
+
+  const deps: FundamentalsStoreDeps = {
+    async getStored(docId) {
+      return store.get(docId) ?? null;
+    },
+    async saveStored(docId, data) {
+      saveCalls += 1;
+      store.set(docId, data);
+    },
+    async fetchEdgar(_ticker, opts) {
+      edgarCalls += 1;
+      capturedCik = opts?.cik;
+      return v2Upgraded;
+    },
+    async fetchFmp() {
+      throw new Error('should not call FMP');
+    },
+    async fetchYahoo() {
+      throw new Error('should not call Yahoo');
+    },
+  };
+
+  const upgraded = await getOrFetchStoredFundamentals(deps, 'GOOGL');
+  assert.equal(edgarCalls, 1);
+  assert.equal(capturedCik, '0001652044');
+  assert.equal(saveCalls, 1);
+  assert.deepEqual(upgraded, v2Upgraded);
+  assert.equal(store.get('GOOGL')?.parserVersion, 2);
+
+  // 2. Subsequent call on now-v2 doc returns straight from cache without upstream calls
+  const cachedHit = await getOrFetchStoredFundamentals(deps, 'GOOGL');
+  assert.equal(edgarCalls, 1);
+  assert.equal(saveCalls, 1);
+  assert.deepEqual(cachedHit, v2Upgraded);
+
+  // 3. Explicit parserVersion: 1 when SEC has transient outage -> gracefully returns cached v1 without overwriting
+  const v1Doc = makeStored({ ticker: 'AMZN', source: 'edgar', parserVersion: 1, cik: '0001018724' });
+  const outageStore = new Map<string, StoredFundamentals>([['AMZN', v1Doc]]);
+  let outageEdgarCalls = 0;
+  let outageYahooCalls = 0;
+  let outageSaveCalls = 0;
+
+  const outageDeps: FundamentalsStoreDeps = {
+    async getStored(docId) {
+      return outageStore.get(docId) ?? null;
+    },
+    async saveStored(docId, data) {
+      outageSaveCalls += 1;
+      outageStore.set(docId, data);
+    },
+    async fetchEdgar() {
+      outageEdgarCalls += 1;
+      return null;
+    },
+    async fetchFmp() {
+      return null;
+    },
+    async fetchYahoo() {
+      outageYahooCalls += 1;
+      return makeStored({ ticker: 'AMZN', source: 'yahoo', cik: null });
+    },
+  };
+
+  const fallback = await getOrFetchStoredFundamentals(outageDeps, 'AMZN');
+  assert.equal(outageEdgarCalls, 1);
+  assert.equal(outageYahooCalls, 0);
+  assert.equal(outageSaveCalls, 0);
+  assert.deepEqual(fallback, v1Doc);
+});
+
+test('storedToStockDetailPeriods maps extended annual/quarterly series, normalizeFundamentalsCurrency scales quarterly monetary metrics only, and pickPreferredPeriods handles < 4 period fallback', async () => {
+  const stored = makeStored({
+    ticker: 'TSM',
+    reportedCurrency: 'TWD',
+    annuals: [
+      makeAnnual(2023, {
+        operatingIncome: 1_000,
+        eps: 30,
+        dilutedShares: 500,
+        stockBasedCompensation: 50,
+      }),
+      makeAnnual(2024, {
+        operatingIncome: 1_200,
+        eps: 36,
+        dilutedShares: 495,
+        stockBasedCompensation: null,
+      }),
+    ],
+    quarterlies: [
+      makeQuarterly('Q1 24', '2024-03-31', {
+        operatingIncome: 280,
+        eps: 8.5,
+        dilutedShares: 498,
+        stockBasedCompensation: 12,
+      }),
+      makeQuarterly('Q2 24', '2024-06-30', {
+        operatingIncome: 310,
+        eps: null,
+        dilutedShares: 496,
+        stockBasedCompensation: 15,
+      }),
+    ],
+  });
+
+  const periods = storedToStockDetailPeriods(stored);
+  assert.deepEqual(periods.annualOperatingIncome, [
+    { label: 'FY2023', value: 1_000 },
+    { label: 'FY2024', value: 1_200 },
+  ]);
+  assert.deepEqual(periods.annualEps, [
+    { label: 'FY2023', value: 30 },
+    { label: 'FY2024', value: 36 },
+  ]);
+  assert.deepEqual(periods.annualDilutedShares, [
+    { label: 'FY2023', value: 500 },
+    { label: 'FY2024', value: 495 },
+  ]);
+  assert.deepEqual(periods.annualStockBasedCompensation, [{ label: 'FY2023', value: 50 }]);
+
+  assert.deepEqual(periods.quarterlyOperatingIncome, [
+    { label: 'Q1 24', value: 280 },
+    { label: 'Q2 24', value: 310 },
+  ]);
+  assert.deepEqual(periods.quarterlyEps, [{ label: 'Q1 24', value: 8.5 }]);
+  assert.deepEqual(periods.quarterlyDilutedShares, [
+    { label: 'Q1 24', value: 498 },
+    { label: 'Q2 24', value: 496 },
+  ]);
+  assert.deepEqual(periods.quarterlyStockBasedCompensation, [
+    { label: 'Q1 24', value: 12 },
+    { label: 'Q2 24', value: 15 },
+  ]);
+
+  // FX normalization scales quarterly operatingIncome, eps, stockBasedCompensation — NOT dilutedShares
+  const fxRate = 0.03;
+  const normalized = await normalizeFundamentalsCurrency(
+    stored,
+    'USD',
+    1_000_000,
+    200,
+    async () => fxRate,
+  );
+  assert.ok(Math.abs((normalized.quarterlies[0].operatingIncome ?? 0) - 280 * fxRate) < 1e-6);
+  assert.ok(Math.abs((normalized.quarterlies[0].eps ?? 0) - 8.5 * fxRate) < 1e-6);
+  assert.ok(Math.abs((normalized.quarterlies[0].stockBasedCompensation ?? 0) - 12 * fxRate) < 1e-6);
+  assert.equal(normalized.quarterlies[0].dilutedShares, 498);
+  assert.equal(normalized.quarterlies[1].eps, null);
+
+  // pickPreferredPeriods
+  const p2 = [
+    { label: 'FY2023', value: 10 },
+    { label: 'FY2024', value: 12 },
+  ];
+  const p3 = [
+    { label: 'FY2022', value: 8 },
+    { label: 'FY2023', value: 10 },
+    { label: 'FY2024', value: 12 },
+  ];
+  const p4 = [
+    { label: 'FY2021', value: 6 },
+    { label: 'FY2022', value: 8 },
+    { label: 'FY2023', value: 10 },
+    { label: 'FY2024', value: 12 },
+  ];
+  const p5 = [
+    { label: 'FY2020', value: 5 },
+    ...p4,
+  ];
+
+  assert.deepEqual(pickPreferredPeriods(undefined, p4), p4);
+  assert.deepEqual(pickPreferredPeriods([], p4), p4);
+  assert.deepEqual(pickPreferredPeriods(p2, p4), p4); // primary < 4 and fallback has more -> fallback
+  assert.deepEqual(pickPreferredPeriods(p3, p3), p3); // primary < 4 but fallback not larger -> primary
+  assert.deepEqual(pickPreferredPeriods(p3, p2), p3); // primary larger -> primary
+  assert.deepEqual(pickPreferredPeriods(p4, p5), p4); // primary >= 4 -> primary
 });

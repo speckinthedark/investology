@@ -1049,3 +1049,176 @@ test('fetchEdgarFundamentals normalizes slash tickers like BRK/B to BRK-B', asyn
   assert.equal(fundamentals.ticker, 'BRK-B');
   assert.equal(fundamentals.cik, '0001067983');
 });
+
+test('parseEdgarCompanyFacts derives missing grossProfit from Revenue - CostOfRevenue across annuals and quarters, preserves direct GrossProfit, skips negative costOfRevenue, and sets parserVersion = 2', () => {
+  const rawFacts = {
+    facts: {
+      'us-gaap': {
+        Revenues: {
+          units: {
+            USD: [
+              // Annuals
+              makeFact({ start: '2022-01-01', end: '2022-12-31', val: 100_000, form: '10-K', filed: '2023-02-15' }),
+              makeFact({ start: '2023-01-01', end: '2023-12-31', val: 120_000, form: '10-K', filed: '2024-02-15' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 150_000, form: '10-K', filed: '2025-02-15' }),
+              makeFact({ start: '2025-01-01', end: '2025-12-31', val: 160_000, form: '10-K', filed: '2026-02-15' }),
+              // FY2024 Quarters + 9M YTD
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 30_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 35_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 40_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 105_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+            ],
+          },
+        },
+        CostOfGoodsAndServicesSold: {
+          units: {
+            USD: [
+              // FY2022 uses CostOfGoodsAndServicesSold
+              makeFact({ start: '2022-01-01', end: '2022-12-31', val: 40_000, form: '10-K', filed: '2023-02-15' }),
+            ],
+          },
+        },
+        CostOfRevenue: {
+          units: {
+            USD: [
+              makeFact({ start: '2023-01-01', end: '2023-12-31', val: 50_000, form: '10-K', filed: '2024-02-15' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 60_000, form: '10-K', filed: '2025-02-15' }),
+              // Negative costOfRevenue should NOT be derived
+              makeFact({ start: '2025-01-01', end: '2025-12-31', val: -5_000, form: '10-K', filed: '2026-02-15' }),
+              // FY2024 Quarters + 9M YTD
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 12_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 14_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 16_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 42_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+            ],
+          },
+        },
+        GrossProfit: {
+          units: {
+            USD: [
+              // Direct GrossProfit for FY2023 and Q2 2024 MUST be preserved verbatim
+              makeFact({ start: '2023-01-01', end: '2023-12-31', val: 75_000, form: '10-K', filed: '2024-02-15' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 21_500, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'GOOGL');
+  assert.ok(parsed);
+  assert.equal(parsed.parserVersion, 2);
+
+  assert.deepEqual(
+    parsed.annuals.map((a) => ({ fy: a.fiscalYear, grossProfit: a.grossProfit })),
+    [
+      { fy: 2022, grossProfit: 60_000 },
+      { fy: 2023, grossProfit: 75_000 },
+      { fy: 2024, grossProfit: 90_000 },
+      { fy: 2025, grossProfit: null },
+    ],
+  );
+
+  assert.deepEqual(
+    parsed.quarterlies.map((q) => ({ label: q.label, grossProfit: q.grossProfit })),
+    [
+      { label: 'Q1 24', grossProfit: 18_000 },
+      { label: 'Q2 24', grossProfit: 21_500 },
+      { label: 'Q3 24', grossProfit: 24_000 },
+      { label: 'Q4 24', grossProfit: 27_000 },
+    ],
+  );
+});
+
+test('parseEdgarCompanyFacts extracts quarterly operatingIncome (Q1-Q3 + derived Q4), standalone eps, dilutedShares, and YTD-differenced stockBasedCompensation', () => {
+  const rawFacts = {
+    facts: {
+      'us-gaap': {
+        Revenues: {
+          units: {
+            USD: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 20_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 22_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 25_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 67_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 100_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        OperatingIncomeLoss: {
+          units: {
+            USD: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 8_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 9_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 11_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 28_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 40_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        EarningsPerShareDiluted: {
+          units: {
+            'USD/shares': [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 1.1, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 1.25, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 1.5, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              // 9M YTD & Annual EPS must NOT be differenced into Q4 EPS
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 3.85, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 5.4, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        WeightedAverageNumberOfDilutedSharesOutstanding: {
+          units: {
+            shares: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 1_000_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 990_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+            ],
+          },
+        },
+        ShareBasedCompensation: {
+          units: {
+            USD: [
+              // YTD-cumulative on cash flow statements: Q1 3M, Q2 6M, Q3 9M, FY 12M
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 1_500, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-01-01', end: '2024-06-30', val: 3_300, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 5_500, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 8_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+      },
+      dei: {
+        EntityCommonStockSharesOutstanding: {
+          units: {
+            shares: [
+              makeFact({ end: '2024-10-15', val: 980_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ end: '2025-01-20', val: 970_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'QMET');
+  assert.ok(parsed);
+  assert.equal(parsed.quarterlies.length, 4);
+
+  assert.deepEqual(
+    parsed.quarterlies.map((q) => ({
+      label: q.label,
+      operatingIncome: q.operatingIncome,
+      eps: q.eps,
+      dilutedShares: q.dilutedShares,
+      stockBasedCompensation: q.stockBasedCompensation,
+    })),
+    [
+      { label: 'Q1 24', operatingIncome: 8_000, eps: 1.1, dilutedShares: 1_000_000, stockBasedCompensation: 1_500 },
+      { label: 'Q2 24', operatingIncome: 9_000, eps: 1.25, dilutedShares: 990_000, stockBasedCompensation: 1_800 },
+      { label: 'Q3 24', operatingIncome: 11_000, eps: 1.5, dilutedShares: 980_000, stockBasedCompensation: 2_200 },
+      { label: 'Q4 24', operatingIncome: 12_000, eps: null, dilutedShares: 970_000, stockBasedCompensation: 2_500 },
+    ],
+  );
+});

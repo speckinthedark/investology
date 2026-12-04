@@ -112,10 +112,25 @@ export interface StockDetail {
   quickRatio: number | null;
 
   // Financial history (for bar chart)
+  // Metadata & multi-year anchors (enriched from stored fundamentals)
+  currency?: string;
+  reportedCurrency?: string;
+  fundamentalsSource?: FundamentalsSource;
+  latestFilingDate?: string | null;
+  fundamentalsRefreshedAt?: string | null;
+  currencyConvertedFrom?: string | null;
+  currencyMismatch?: boolean;
+  anchors?: HistoricalAnchors | null;
+
   // Annual — Income Statement
   annualRevenue: FinancialPeriod[];
   annualGrossProfit: FinancialPeriod[];
+  annualOperatingIncome?: FinancialPeriod[];
   annualNetIncome: FinancialPeriod[];
+  // Annual — Per-Share & Dilution
+  annualEps?: FinancialPeriod[];
+  annualDilutedShares?: FinancialPeriod[];
+  annualStockBasedCompensation?: FinancialPeriod[];
   // Annual — Balance Sheet
   annualTotalAssets: FinancialPeriod[];
   annualTotalLiabilities: FinancialPeriod[];
@@ -128,7 +143,12 @@ export interface StockDetail {
   // Quarterly — Income Statement
   quarterlyRevenue: FinancialPeriod[];
   quarterlyGrossProfit: FinancialPeriod[];
+  quarterlyOperatingIncome?: FinancialPeriod[];
   quarterlyNetIncome: FinancialPeriod[];
+  // Quarterly — Per-Share & Dilution
+  quarterlyEps?: FinancialPeriod[];
+  quarterlyDilutedShares?: FinancialPeriod[];
+  quarterlyStockBasedCompensation?: FinancialPeriod[];
   // Quarterly — Balance Sheet
   quarterlyTotalAssets: FinancialPeriod[];
   quarterlyTotalLiabilities: FinancialPeriod[];
@@ -328,7 +348,11 @@ export interface QuarterlyFinancials {
   date: string;                         // "YYYY-MM-DD" period end date
   revenue: number | null;
   grossProfit: number | null;
+  operatingIncome?: number | null;
   netIncome: number | null;
+  eps?: number | null;
+  dilutedShares?: number | null;
+  stockBasedCompensation?: number | null;
   totalAssets: number | null;
   totalLiabilities: number | null;
   cashAndEquivalents: number | null;
@@ -358,6 +382,7 @@ export interface HistoricalAnchors {
 export interface StoredFundamentals {
   ticker: string;
   source: FundamentalsSource;
+  parserVersion?: number;
   cik?: string | null;
   reportedCurrency: string;               // raw filing currency (e.g. "USD", "TWD", "EUR")
   latestFilingDate: string | null;        // "YYYY-MM-DD" of newest 10-K/10-Q/20-F seen

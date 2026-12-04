@@ -204,6 +204,18 @@ const GROSS_PROFIT_TAGS: TagSpec[] = [
   { taxonomy: 'ifrs-full', tag: 'GrossProfit' },
 ];
 
+const COST_OF_REVENUE_TAGS: TagSpec[] = [
+  { taxonomy: 'us-gaap', tag: 'CostOfRevenue' },
+  { taxonomy: 'us-gaap', tag: 'CostOfGoodsAndServicesSold' },
+  { taxonomy: 'us-gaap', tag: 'CostOfGoodsSold' },
+  {
+    taxonomy: 'us-gaap',
+    tag: 'CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization',
+  },
+  { taxonomy: 'us-gaap', tag: 'CostOfServices' },
+  { taxonomy: 'ifrs-full', tag: 'CostOfSales' },
+];
+
 const OPERATING_INCOME_TAGS: TagSpec[] = [
   { taxonomy: 'us-gaap', tag: 'OperatingIncomeLoss' },
   { taxonomy: 'ifrs-full', tag: 'ProfitLossFromOperatingActivities' },
@@ -747,6 +759,26 @@ function resolveDebtAtDate(
   return curDebt;
 }
 
+function resolveGrossProfit(
+  directGrossProfit: number | null,
+  revenue: number | null,
+  costOfRevenue: number | null,
+): number | null {
+  if (directGrossProfit != null && Number.isFinite(directGrossProfit)) {
+    return directGrossProfit;
+  }
+  if (
+    revenue != null &&
+    Number.isFinite(revenue) &&
+    costOfRevenue != null &&
+    Number.isFinite(costOfRevenue) &&
+    costOfRevenue >= 0
+  ) {
+    return revenue - costOfRevenue;
+  }
+  return null;
+}
+
 export function parseEdgarCompanyFacts(
   rawFacts: unknown,
   ticker: string,
@@ -786,6 +818,16 @@ export function parseEdgarCompanyFacts(
   const annualGrossProfit = extractDurationMap(
     factsRoot,
     GROSS_PROFIT_TAGS,
+    ANNUAL_FORMS,
+    ANNUAL_MIN_DAYS,
+    ANNUAL_MAX_DAYS,
+    monetaryUnitMatcher,
+    deriveFiscalYearFromEndDate,
+    recordFiled,
+  );
+  const annualCostOfRevenue = extractDurationMap(
+    factsRoot,
+    COST_OF_REVENUE_TAGS,
     ANNUAL_FORMS,
     ANNUAL_MIN_DAYS,
     ANNUAL_MAX_DAYS,
@@ -1004,11 +1046,18 @@ export function parseEdgarCompanyFacts(
         matchInstantValue(annualSharesBalance, endMs, -10, 10) ??
         matchInstantValue(annualSharesDei, endMs, -10, 75);
 
+      const revenue = annualRevenue.get(fiscalYear)?.val ?? null;
+      const grossProfit = resolveGrossProfit(
+        annualGrossProfit.get(fiscalYear)?.val ?? null,
+        revenue,
+        annualCostOfRevenue.get(fiscalYear)?.val ?? null,
+      );
+
       return {
         fiscalYear,
         date: endDate,
-        revenue: annualRevenue.get(fiscalYear)?.val ?? null,
-        grossProfit: annualGrossProfit.get(fiscalYear)?.val ?? null,
+        revenue,
+        grossProfit,
         operatingIncome: annualOperatingIncome.get(fiscalYear)?.val ?? null,
         netIncome: annualNetIncome.get(fiscalYear)?.val ?? null,
         eps: annualEps.get(fiscalYear)?.val ?? null,
@@ -1053,11 +1102,52 @@ export function parseEdgarCompanyFacts(
     annualGrossProfit,
     recordFiled,
   );
+  const qCostOfRevenue = extractQuarterlyIncomeMap(
+    factsRoot,
+    COST_OF_REVENUE_TAGS,
+    monetaryUnitMatcher,
+    annualCostOfRevenue,
+    recordFiled,
+  );
+  const qOperatingIncome = extractQuarterlyIncomeMap(
+    factsRoot,
+    OPERATING_INCOME_TAGS,
+    monetaryUnitMatcher,
+    annualOperatingIncome,
+    recordFiled,
+  );
   const qNetIncome = extractQuarterlyIncomeMap(
     factsRoot,
     NET_INCOME_TAGS,
     monetaryUnitMatcher,
     annualNetIncome,
+    recordFiled,
+  );
+  const qEps = extractDurationMap(
+    factsRoot,
+    EPS_TAGS,
+    QUARTERLY_FORMS,
+    QUARTER_MIN_DAYS,
+    QUARTER_MAX_DAYS,
+    epsUnitMatcher,
+    (endDate: string) => endDate,
+    recordFiled,
+  );
+  const qDilutedSharesDuration = extractDurationMap(
+    factsRoot,
+    DILUTED_SHARES_DURATION_TAGS,
+    QUARTERLY_FORMS,
+    QUARTER_MIN_DAYS,
+    QUARTER_MAX_DAYS,
+    sharesUnitMatcher,
+    (endDate: string) => endDate,
+    recordFiled,
+  );
+  const qSbc = extractQuarterlyCashFlowMap(
+    factsRoot,
+    SBC_TAGS,
+    monetaryUnitMatcher,
+    annualSbc,
     recordFiled,
   );
   const qOperatingCf = extractQuarterlyCashFlowMap(
@@ -1160,9 +1250,23 @@ export function parseEdgarCompanyFacts(
     monetaryUnitMatcher,
     recordFiled,
   );
+  const qSharesBalance = extractInstantTagLists(
+    factsRoot,
+    SHARES_INSTANT_BALANCE_TAGS,
+    RELEVANT_SUBMISSION_FORMS,
+    sharesUnitMatcher,
+    recordFiled,
+  );
+  const qSharesDei = extractInstantTagLists(
+    factsRoot,
+    SHARES_INSTANT_DEI_TAGS,
+    RELEVANT_SUBMISSION_FORMS,
+    sharesUnitMatcher,
+    recordFiled,
+  );
 
   const quarterKeys = new Set<string>();
-  for (const map of [qRevenue, qGrossProfit, qNetIncome, qOperatingCf]) {
+  for (const map of [qRevenue, qGrossProfit, qOperatingIncome, qNetIncome, qOperatingCf]) {
     for (const key of map.keys()) {
       quarterKeys.add(key);
     }
@@ -1173,23 +1277,38 @@ export function parseEdgarCompanyFacts(
       const endDate =
         qRevenue.get(key)?.end ??
         qNetIncome.get(key)?.end ??
+        qOperatingIncome.get(key)?.end ??
         qGrossProfit.get(key)?.end ??
         qOperatingCf.get(key)?.end ??
         '';
       const endMs = parseIsoDateMs(endDate) ?? 0;
       const { label } = deriveQuarterBucket(endDate);
 
+      const revenue = qRevenue.get(key)?.val ?? null;
+      const grossProfit = resolveGrossProfit(
+        qGrossProfit.get(key)?.val ?? null,
+        revenue,
+        qCostOfRevenue.get(key)?.val ?? null,
+      );
       const ocf = qOperatingCf.get(key)?.val ?? null;
       const rawCapex = qCapex.get(key)?.val ?? null;
       const capex = rawCapex != null ? Math.abs(rawCapex) : null;
       const freeCashFlow = ocf != null && capex != null ? ocf - capex : null;
+      const dilutedShares =
+        qDilutedSharesDuration.get(key)?.val ??
+        matchInstantValue(qSharesBalance, endMs, -10, 10) ??
+        matchInstantValue(qSharesDei, endMs, -10, 75);
 
       return {
         label,
         date: endDate,
-        revenue: qRevenue.get(key)?.val ?? null,
-        grossProfit: qGrossProfit.get(key)?.val ?? null,
+        revenue,
+        grossProfit,
+        operatingIncome: qOperatingIncome.get(key)?.val ?? null,
         netIncome: qNetIncome.get(key)?.val ?? null,
+        eps: qEps.get(key)?.val ?? null,
+        dilutedShares,
+        stockBasedCompensation: qSbc.get(key)?.val ?? null,
         totalAssets: matchInstantValue(qAssets, endMs),
         totalLiabilities: matchInstantValue(qLiabilities, endMs),
         cashAndEquivalents: resolveCashAtDate(
@@ -1223,6 +1342,7 @@ export function parseEdgarCompanyFacts(
   return {
     ticker: ticker.trim().toUpperCase(),
     source: 'edgar',
+    parserVersion: 2,
     reportedCurrency,
     latestFilingDate,
     annuals,
