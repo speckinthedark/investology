@@ -1,14 +1,14 @@
 import { useState, useRef, useEffect } from 'react';
 import { format } from 'date-fns';
-import { Pencil, Trash2, Download, Search, X } from 'lucide-react';
+import { Trash2, Download, Search, X } from 'lucide-react';
 import { Transaction, TransactionType } from '../../types';
 import { cn } from '../../lib/utils';
 import TickerLogo from '../shared/TickerLogo';
 import { usePrivacy, HIDDEN } from '../../contexts/PrivacyContext';
+import { useCurrency } from '../../contexts/CurrencyContext';
 
 interface Props {
   transactions: Transaction[];
-  onEdit: (tx: Transaction) => void;
   onDelete: (id: string, ticker: string) => void;
   onExport: () => void;
   onClearAll: () => void;
@@ -20,6 +20,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all',  label: 'ALL' },
   { id: 'buy',  label: 'BUY' },
   { id: 'sell', label: 'SELL' },
+  { id: 'cash', label: 'CASH' },
 ];
 
 const TYPE_BADGE: Record<TransactionType, { label: string; border: string; text: string }> = {
@@ -31,9 +32,10 @@ const TYPE_BADGE: Record<TransactionType, { label: string; border: string; text:
 
 
 export default function TransactionsTab({
-  transactions, onEdit, onDelete, onExport, onClearAll,
+  transactions, onDelete, onExport, onClearAll,
 }: Props) {
   const isHidden = usePrivacy();
+  const { formatMoney } = useCurrency();
   const [filter, setFilter] = useState<Filter>('all');
   const [tickerSearch, setTickerSearch] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -200,30 +202,25 @@ export default function TransactionsTab({
                   </div>
 
                   {/* Shares */}
-                  <div className="text-right text-sm font-mono text-zinc-300">
+                  <div className="text-right text-sm font-mono tabular-nums text-zinc-300">
                     {isCash ? '–' : isHidden ? HIDDEN : (tx.shares ?? 0).toLocaleString()}
                   </div>
 
                   {/* Price */}
-                  <div className="text-right text-sm font-mono text-zinc-300">
+                  <div className="text-right text-sm font-mono tabular-nums text-zinc-300">
                     {isCash ? '–' : `$${(tx.price ?? 0).toFixed(2)}`}
                   </div>
 
                   {/* Total */}
-                  <div className="text-right text-sm font-mono font-bold text-white">
-                    {isHidden ? HIDDEN : `$${total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  <div className="text-right text-sm font-mono tabular-nums font-bold text-white">
+                    {isHidden ? HIDDEN : formatMoney(total)}
                   </div>
 
                   {/* Actions */}
                   <div className="flex items-center justify-end gap-1">
                     <button
-                      onClick={() => onEdit(tx)}
-                      className="p-1 text-zinc-500 hover:text-blue-400 transition-colors"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
                       onClick={() => onDelete(tx.id!, tx.ticker)}
+                      aria-label="Delete transaction"
                       className="p-1 text-zinc-500 hover:text-rose-400 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

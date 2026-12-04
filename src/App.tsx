@@ -18,7 +18,6 @@ import PullToRefresh from './components/PullToRefresh';
 import SnaptradeStatusPill from './components/shared/SnaptradeStatusPill';
 import ConfirmDialog from './components/ConfirmDialog';
 import CashBalanceModal from './components/CashBalanceModal';
-import TransactionModal from './components/TransactionModal';
 import AssetDetailPanel from './components/AssetDetailPanel';
 import ImportGuidePanel from './components/ImportGuidePanel';
 import OverviewTab from './components/tabs/OverviewTab';
@@ -29,13 +28,13 @@ import ConnectionsTab from './components/tabs/ConnectionsTab';
 import EarningsPrepTab from './components/tabs/EarningsPrepTab';
 import { useSnaptrade } from './hooks/useSnaptrade';
 
-import { StockData, Transaction, TransactionType } from './types';
+import { StockData } from './types';
 import { cn } from './lib/utils';
 import { PrivacyContext, HIDDEN } from './contexts/PrivacyContext';
 
 export default function App() {
   const { user, isReady, login, logout } = useAuth();
-  const { holdings, transactions, cashBalance, firestoreError, setCashBalance, addTransaction, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
+  const { holdings, transactions, cashBalance, firestoreError, setCashBalance, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
   const { stories, saveStory, deleteStory } = useEarningsStories(user);
   const snaptrade = useSnaptrade(user);
   const { snapshots, isLoading: isSnapshotsLoading, isCapturing: isCapturingSnapshot, captureSnapshot } = useSnapshots(user);
@@ -50,7 +49,6 @@ export default function App() {
   const [currency, setCurrency] = useState<'USD' | 'INR' | 'AUD'>('USD');
   const [fxRates, setFxRates] = useState<{ INR: number | null; AUD: number | null }>({ INR: null, AUD: null });
   const [showCashModal, setShowCashModal] = useState(false);
-  const [modal, setModal] = useState<{ open: boolean; type: TransactionType; editing?: Transaction }>({ open: false, type: 'buy' });
   const [confirmAction, setConfirmAction] = useState<{ message: string; onConfirm: () => void } | null>(null);
   const [selectedAsset, setSelectedAsset] = useState<string | null>(null);
   const [showImportGuide, setShowImportGuide] = useState(false);
@@ -139,9 +137,6 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
   };
-
-  const openModal = (type: TransactionType, editing?: Transaction) => setModal({ open: true, type, editing });
-  const closeModal = () => setModal({ open: false, type: 'buy' });
 
   const handleDeleteTransaction = (id: string, ticker: string) => {
     setConfirmAction({
@@ -318,7 +313,6 @@ export default function App() {
                 {activeTab === 'transactions' && (
                   <TransactionsTab
                     transactions={transactions}
-                    onEdit={(tx) => openModal(tx.type, tx)}
                     onDelete={handleDeleteTransaction}
                     onExport={handleExport}
                     onClearAll={handleClearAll}
@@ -405,15 +399,6 @@ export default function App() {
           onTabChange={setActiveTab}
           connectionStatus={connectionStatus}
         />
-
-        {modal.open && (
-          <TransactionModal
-            initialType={modal.type}
-            editingTransaction={modal.editing}
-            onSubmit={addTransaction}
-            onClose={closeModal}
-          />
-        )}
 
         {confirmAction && (
           <ConfirmDialog
