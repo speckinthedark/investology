@@ -8,13 +8,29 @@ import {
   StockInsights,
 } from '../types';
 
+function parseValidStockData(data: unknown, ticker: string): StockData {
+  if (!data || typeof data !== 'object') {
+    throw new Error(`Invalid stock data received for ${ticker}`);
+  }
+  const record = data as Record<string, unknown>;
+  if (record.error) {
+    throw new Error(
+      typeof record.error === 'string' ? record.error : `Failed to fetch stock data for ${ticker}`,
+    );
+  }
+  if (typeof record.price !== 'number' || !Number.isFinite(record.price)) {
+    throw new Error(`Invalid stock price received for ${ticker}`);
+  }
+  return data as StockData;
+}
+
 export async function fetchStockData(ticker: string): Promise<StockData> {
+  const encodedTicker = encodeURIComponent(ticker);
   try {
-    const res = await fetch(`/api/stock/${ticker}`);
-    if (!res.ok) throw new Error(res.statusText);
+    const res = await fetch(`/api/stock/${encodedTicker}`);
+    if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
     const data = await res.json();
-    if (data.error) throw new Error(data.error);
-    return data as StockData;
+    return parseValidStockData(data, ticker);
   } catch (e) {
     console.warn(`Yahoo Finance failed for ${ticker}, using AI fallback:`, e);
     return fetchStockFromAI(ticker);
@@ -22,30 +38,10 @@ export async function fetchStockData(ticker: string): Promise<StockData> {
 }
 
 async function fetchStockFromAI(ticker: string): Promise<StockData> {
-  try {
-    const res = await fetch(`/api/stock-ai/${ticker}`);
-    if (!res.ok) throw new Error(res.statusText);
-    return await res.json();
-  } catch {
-    return mockStockData(ticker);
-  }
-}
-
-function mockStockData(ticker: string): StockData {
-  const base = 100 + Math.random() * 200;
-  const sectors = ['Technology', 'Finance', 'Healthcare', 'Energy', 'Consumer Cyclical'];
-  return {
-    ticker,
-    price: parseFloat(base.toFixed(2)),
-    change: parseFloat(((Math.random() - 0.5) * 4).toFixed(2)),
-    changePercent: parseFloat(((Math.random() - 0.5) * 3).toFixed(2)),
-    sector: sectors[Math.floor(Math.random() * sectors.length)],
-    history: Array.from({ length: 7 }, (_, i) => ({
-      date: new Date(Date.now() - (6 - i) * 86400000).toISOString().split('T')[0],
-      price: parseFloat((base + (Math.random() - 0.5) * 10).toFixed(2)),
-    })),
-    beta: null,
-  };
+  const res = await fetch(`/api/stock-ai/${encodeURIComponent(ticker)}`);
+  if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
+  const data = await res.json();
+  return parseValidStockData(data, ticker);
 }
 
 export async function fetchStockDetail(ticker: string): Promise<StockDetail> {
