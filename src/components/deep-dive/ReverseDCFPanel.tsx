@@ -23,7 +23,8 @@ import { cn } from '../../lib/utils';
 interface Props {
   fundamentals: DeepDiveFundamentals;
   baseAssumptions: DCFScenarioAssumptions;
-  onApplySettingsToBase?: (next: DCFScenarioAssumptions) => void;
+  onChangeBaseAssumptions: (next: DCFScenarioAssumptions) => void;
+  onApplyImpliedGrowth?: (impliedGrowthPct: number) => void;
 }
 
 function getCurrencyPrefix(currency: string): string {
@@ -161,13 +162,10 @@ function SliderControl({
 export default function ReverseDCFPanel({
   fundamentals,
   baseAssumptions,
-  onApplySettingsToBase,
+  onChangeBaseAssumptions,
+  onApplyImpliedGrowth,
 }: Props) {
-  const [assumptions, setAssumptions] = useState<DCFScenarioAssumptions>(baseAssumptions);
-
-  useEffect(() => {
-    setAssumptions(baseAssumptions);
-  }, [fundamentals.ticker, baseAssumptions]);
+  const assumptions = baseAssumptions;
 
   const result = useMemo(
     () => computeReverseDCF(fundamentals, assumptions),
@@ -180,10 +178,10 @@ export default function ReverseDCFPanel({
     field: K,
     value: DCFScenarioAssumptions[K],
   ) => {
-    setAssumptions((prev) => ({
-      ...prev,
+    onChangeBaseAssumptions({
+      ...baseAssumptions,
       [field]: value,
-    }));
+    });
   };
 
   const chartData = useMemo(() => {
@@ -218,16 +216,6 @@ export default function ReverseDCFPanel({
     }
     return rows;
   }, [result]);
-
-  const isDifferingFromBase =
-    assumptions.horizonYears !== baseAssumptions.horizonYears ||
-    assumptions.waccPct !== baseAssumptions.waccPct ||
-    assumptions.targetFcfMarginPct !== baseAssumptions.targetFcfMarginPct ||
-    assumptions.terminalMethod !== baseAssumptions.terminalMethod ||
-    assumptions.terminalGrowthPct !== baseAssumptions.terminalGrowthPct ||
-    assumptions.terminalMultiple !== baseAssumptions.terminalMultiple ||
-    assumptions.shareChangePct !== baseAssumptions.shareChangePct ||
-    assumptions.sbcAdjust !== baseAssumptions.sbcAdjust;
 
   const spread5Y = result.spreadVs5YCagrPct;
 
@@ -306,20 +294,22 @@ export default function ReverseDCFPanel({
             <span>SBC Adjusted</span>
           </button>
 
-          {onApplySettingsToBase && isDifferingFromBase && (
-            <button
-              type="button"
-              onClick={() =>
-                onApplySettingsToBase({
-                  ...assumptions,
-                  revenueGrowthPct: baseAssumptions.revenueGrowthPct,
-                })
-              }
-              className="px-2.5 py-1.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-bold uppercase tracking-widest text-violet-300 hover:bg-violet-500/25 transition-colors"
-            >
-              Sync to Base DCF
-            </button>
-          )}
+          {onApplyImpliedGrowth &&
+            result.status === 'solved' &&
+            result.impliedRevenueGrowthPct != null &&
+            Number.isFinite(result.impliedRevenueGrowthPct) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onApplyImpliedGrowth(
+                    Math.round(result.impliedRevenueGrowthPct! * 10) / 10,
+                  )
+                }
+                className="px-2.5 py-1.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-bold uppercase tracking-widest text-violet-300 hover:bg-violet-500/25 transition-colors"
+              >
+                Use Implied Growth in Base DCF
+              </button>
+            )}
         </div>
       </div>
 

@@ -330,7 +330,10 @@ export default function DeepDiveTab({
     if (!fundamentals || !scenarios || !exitMultiples || isSaving) return;
     const activeReqId = requestIdRef.current;
     const targetTicker = fundamentals.ticker.trim().toUpperCase();
+    const prevHydrated = hydratedFromSavedRef.current;
     const baseResult = computeDCF(fundamentals, scenarios.base);
+    // Mark hydrated before writing so Firestore's optimistic onSnapshot cannot re-hydrate mid-save
+    hydratedFromSavedRef.current = targetTicker;
     setIsSaving(true);
     try {
       await onSaveValuation({
@@ -350,6 +353,9 @@ export default function DeepDiveTab({
         setHasUnsavedChanges(false);
       }
     } catch {
+      if (mountedRef.current && requestIdRef.current === activeReqId) {
+        hydratedFromSavedRef.current = prevHydrated;
+      }
       // Toast handled by useValuations
     } finally {
       if (mountedRef.current && requestIdRef.current === activeReqId) {
@@ -994,9 +1000,13 @@ export default function DeepDiveTab({
             <ReverseDCFPanel
               fundamentals={fundamentals}
               baseAssumptions={scenarios.base}
-              onApplySettingsToBase={(nextBase) => {
-                handleScenarioChange('base', nextBase);
-                toast.success('Synced Reverse DCF settings into Base DCF');
+              onChangeBaseAssumptions={(nextBase) => handleScenarioChange('base', nextBase)}
+              onApplyImpliedGrowth={(impliedGrowthPct) => {
+                handleScenarioChange('base', {
+                  ...scenarios.base,
+                  revenueGrowthPct: impliedGrowthPct,
+                });
+                toast.success(`Applied ${impliedGrowthPct.toFixed(1)}% growth to Base DCF`);
               }}
             />
           )}
