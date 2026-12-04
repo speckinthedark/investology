@@ -1,8 +1,29 @@
 import YahooFinance from 'yahoo-finance2';
 import type { EarningsCalendarEntry, QuarterlySurprise } from '../src/types.ts';
-import { normalizeValidTicker } from '../src/lib/earningsGrade.ts';
 
-export { normalizeValidTicker };
+const VALID_TICKER_RE = /^[A-Z0-9.\-^=/]{1,20}$/;
+const HAS_ALNUM_RE = /[A-Z0-9]/;
+
+/**
+ * Normalizes and validates a ticker symbol, returning `null` for non-strings or malformed tokens.
+ * Kept self-contained inside `server/` because Stage 2 of the Dockerfile only copies `src/types.ts`
+ * from `src/` (not `src/lib/`).
+ */
+export function normalizeValidTicker(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  const withoutDollar = trimmed.startsWith('$') ? trimmed.slice(1) : trimmed;
+  const upper = withoutDollar.toUpperCase();
+  if (!upper || upper === '.' || upper === '..') {
+    return null;
+  }
+  if (!VALID_TICKER_RE.test(upper) || !HAS_ALNUM_RE.test(upper)) {
+    return null;
+  }
+  return upper;
+}
 
 export type FetchSummaryFn = (ticker: string) => Promise<unknown>;
 

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   fetchEarningsCalendar as fetchServerEarningsCalendar,
   normalizeValidTicker,
@@ -369,4 +371,35 @@ test('client fetchEarningsCalendar posts normalized tickers and handles empty in
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('server and agents files never import from src/ outside src/types (Dockerfile Stage 2 boundary)', () => {
+  const root = process.cwd();
+  const filesToCheck: string[] = [path.join(root, 'server.ts')];
+
+  for (const dir of ['server', 'agents']) {
+    const fullDir = path.join(root, dir);
+    if (!fs.existsSync(fullDir)) continue;
+    for (const entry of fs.readdirSync(fullDir)) {
+      if (entry.endsWith('.ts') || entry.endsWith('.js')) {
+        filesToCheck.push(path.join(fullDir, entry));
+      }
+    }
+  }
+
+  const srcImportRe = /from\s+['"]([^'"]*\/src\/[^'"]+)['"]/g;
+  const violations: string[] = [];
+
+  for (const filePath of filesToCheck) {
+    const content = fs.readFileSync(filePath, 'utf8');
+    let match: RegExpExecArray | null;
+    while ((match = srcImportRe.exec(content)) !== null) {
+      const specifier = match[1];
+      if (!/\/src\/types(\.(ts|js))?$/.test(specifier)) {
+        violations.push(`${path.relative(root, filePath)} imports "${specifier}"`);
+      }
+    }
+  }
+
+  assert.deepEqual(violations, []);
 });
