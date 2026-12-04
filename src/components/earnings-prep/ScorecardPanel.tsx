@@ -221,6 +221,8 @@ export default function ScorecardPanel({
   const activeKeyRef = useRef(contextKey);
   const hasUserEditedRef = useRef(false);
   const hydratedKeyRef = useRef<string | null>(savedScorecard ? contextKey : null);
+  const saveReqIdRef = useRef(0);
+  const deleteReqIdRef = useRef(0);
   const storiesRef = useRef(stories);
   storiesRef.current = stories;
   const savedScorecardRef = useRef(savedScorecard);
@@ -238,6 +240,8 @@ export default function ScorecardPanel({
     if (activeKeyRef.current === contextKey) return;
     activeKeyRef.current = contextKey;
     hasUserEditedRef.current = false;
+    saveReqIdRef.current += 1;
+    deleteReqIdRef.current += 1;
     const saved = savedScorecardRef.current;
     hydratedKeyRef.current = saved ? contextKey : null;
 
@@ -247,6 +251,8 @@ export default function ScorecardPanel({
     setVerdict(saved?.verdict ?? DEFAULT_VERDICT);
     setSummary(saved?.summary ?? '');
     setHasUnsavedChanges(false);
+    setIsSaving(false);
+    setIsDeleting(false);
     setShowDeleteConfirm(false);
     setExpandedChecklists({});
     setCheckedMetricIds({});
@@ -350,13 +356,11 @@ export default function ScorecardPanel({
 
   const handleToggleManualOverride = () => {
     markEdited();
-    setOverallGradeManual((prev) => {
-      const next = !prev;
-      if (next && autoAverageGrade) {
-        setManualOverallGrade(autoAverageGrade);
-      }
-      return next;
-    });
+    const next = !overallGradeManual;
+    setOverallGradeManual(next);
+    if (next && autoAverageGrade) {
+      setManualOverallGrade(autoAverageGrade);
+    }
   };
 
   const handleManualOverallGradeChange = (grade: LetterGrade) => {
@@ -386,8 +390,11 @@ export default function ScorecardPanel({
 
   const handleSave = async () => {
     if (isSaving) return;
+    const reqId = ++saveReqIdRef.current;
     const saveKey = contextKey;
     const prevHydrated = hydratedKeyRef.current;
+    const defaultEarningsDate =
+      selectedQuarter === currentDefaultQuarter ? (earningsDate ?? null) : null;
 
     // Mark hydrated BEFORE awaiting write so Firestore's optimistic snapshot cannot clobber state mid-save
     hydratedKeyRef.current = saveKey;
@@ -396,7 +403,7 @@ export default function ScorecardPanel({
       const payload: SaveScorecardInput = {
         ticker: normalizedTicker,
         quarter: selectedQuarter,
-        earningsDate: savedScorecard?.earningsDate ?? earningsDate ?? null,
+        earningsDate: savedScorecard?.earningsDate ?? defaultEarningsDate,
         storyScores: storyScores.map((entry) => ({
           storyId: entry.storyId,
           storyTitle: entry.storyTitle,
@@ -409,17 +416,26 @@ export default function ScorecardPanel({
         summary: summary.trim(),
       };
       await onSaveScorecard(payload);
-      if (mountedRef.current && activeKeyRef.current === saveKey) {
+      if (
+        mountedRef.current &&
+        reqId === saveReqIdRef.current &&
+        activeKeyRef.current === saveKey
+      ) {
         hasUserEditedRef.current = false;
         hydratedKeyRef.current = saveKey;
         setHasUnsavedChanges(false);
       }
     } catch {
-      if (mountedRef.current && activeKeyRef.current === saveKey) {
+      if (
+        mountedRef.current &&
+        reqId === saveReqIdRef.current &&
+        activeKeyRef.current === saveKey
+      ) {
         hydratedKeyRef.current = prevHydrated;
       }
+      // Error toast handled by useEarningsPrep
     } finally {
-      if (mountedRef.current && activeKeyRef.current === saveKey) {
+      if (mountedRef.current && reqId === saveReqIdRef.current) {
         setIsSaving(false);
       }
     }
@@ -427,11 +443,16 @@ export default function ScorecardPanel({
 
   const handleDelete = async () => {
     if (!savedScorecard || isDeleting) return;
+    const reqId = ++deleteReqIdRef.current;
     const deleteKey = contextKey;
     setIsDeleting(true);
     try {
       await onDeleteScorecard(savedScorecard.id);
-      if (mountedRef.current && activeKeyRef.current === deleteKey) {
+      if (
+        mountedRef.current &&
+        reqId === deleteReqIdRef.current &&
+        activeKeyRef.current === deleteKey
+      ) {
         hydratedKeyRef.current = null;
         hasUserEditedRef.current = false;
         setStoryScores(buildStoryScores(storiesRef.current, undefined));
@@ -442,8 +463,10 @@ export default function ScorecardPanel({
         setHasUnsavedChanges(false);
         setShowDeleteConfirm(false);
       }
+    } catch {
+      // Error toast handled by useEarningsPrep; keep confirm dialog open for retry/cancel
     } finally {
-      if (mountedRef.current && activeKeyRef.current === deleteKey) {
+      if (mountedRef.current && reqId === deleteReqIdRef.current) {
         setIsDeleting(false);
       }
     }

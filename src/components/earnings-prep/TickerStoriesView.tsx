@@ -313,6 +313,8 @@ export default function TickerStoriesView({
     try {
       await onSaveThesis(normalizedTicker, thesisDraft);
       setIsEditingThesis(false);
+    } catch {
+      // Error toast handled by useEarningsPrep; keep inline editor open with user's draft
     } finally {
       setIsSavingThesis(false);
     }
@@ -1041,9 +1043,15 @@ export default function TickerStoriesView({
       {confirmDeleteStoryId && (
         <ConfirmDialog
           message="Delete this story? Past quarterly scorecards that graded it will preserve its archived history."
-          onConfirm={async () => {
-            await onDeleteStory(confirmDeleteStoryId);
-            setConfirmDeleteStoryId(null);
+          onConfirm={() => {
+            void (async () => {
+              try {
+                await onDeleteStory(confirmDeleteStoryId);
+                setConfirmDeleteStoryId(null);
+              } catch {
+                // Error toast handled by useEarningsStories; keep dialog open on error
+              }
+            })();
           }}
           onCancel={() => setConfirmDeleteStoryId(null)}
         />

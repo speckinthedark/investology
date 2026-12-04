@@ -80,6 +80,8 @@ export default function StoryEditor({ ticker, editingStory, onSave, onClose }: P
         question: question.trim(),
         metrics: sanitizedMetrics,
       });
+    } catch {
+      // Error toast handled by useEarningsStories; keep modal open with user edits intact
     } finally {
       setSaving(false);
     }
