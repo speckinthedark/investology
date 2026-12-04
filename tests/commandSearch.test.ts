@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCommandItems, filterCommandItems } from '../src/lib/commandSearch.ts';
+import { buildCommandItems, buildCommandSections, filterCommandItems } from '../src/lib/commandSearch.ts';
 
 test('buildCommandItems emits sorted holdings (Research + Earnings), 6 tabs, and conditional SnapTrade sync', () => {
   const withoutSnap = buildCommandItems({
@@ -116,4 +116,54 @@ test('filterCommandItems adds arbitrary Research fallback for unheld ticker with
 
   const leadingDigit = filterCommandItems(items, '1234');
   assert.equal(leadingDigit.some((i) => i.kind === 'research-ticker'), false);
+});
+
+test('filterCommandItems ranks top result #1 across nav, action, and ticker fallback when hasSnaptradeAccounts is true', () => {
+  const items = buildCommandItems({
+    holdings: [{ ticker: 'AAPL' }, { ticker: 'NVDA' }],
+    isHidden: false,
+    currency: 'USD',
+    hasSnaptradeAccounts: true,
+  });
+
+  assert.equal(filterCommandItems(items, 'overview')[0]?.id, 'nav:overview');
+  assert.equal(filterCommandItems(items, 'perf')[0]?.id, 'nav:performance');
+  assert.equal(filterCommandItems(items, 'cash')[0]?.id, 'action:edit-cash');
+  assert.equal(filterCommandItems(items, 'sync')[0]?.id, 'action:sync-snaptrade');
+  assert.equal(filterCommandItems(items, 'pltr')[0]?.id, 'research:PLTR');
+});
+
+test('buildCommandSections groups empty queries by GROUP_ORDER and keeps non-empty queries flat under Results', () => {
+  const items = buildCommandItems({
+    holdings: [{ ticker: 'AAPL' }, { ticker: 'NVDA' }],
+    isHidden: false,
+    currency: 'USD',
+    hasSnaptradeAccounts: true,
+  });
+
+  const emptySections = buildCommandSections(filterCommandItems(items, '   '), '   ');
+  assert.deepEqual(
+    emptySections.map((section) => section.title),
+    ['Holdings', 'Navigation', 'Actions'],
+  );
+
+  for (const [query, expectedFirstId] of [
+    ['overview', 'nav:overview'],
+    ['perf', 'nav:performance'],
+    ['cash', 'action:edit-cash'],
+    ['sync', 'action:sync-snaptrade'],
+    ['pltr', 'research:PLTR'],
+  ] as const) {
+    const filtered = filterCommandItems(items, query);
+    const sections = buildCommandSections(filtered, query);
+    assert.equal(sections.length, 1);
+    assert.equal(sections[0]?.title, 'Results');
+    assert.deepEqual(
+      sections[0]?.items.map((i) => i.id),
+      filtered.map((i) => i.id),
+    );
+    assert.equal(sections[0]?.items[0]?.id, expectedFirstId);
+  }
+
+  assert.deepEqual(buildCommandSections([], 'overview'), []);
 });

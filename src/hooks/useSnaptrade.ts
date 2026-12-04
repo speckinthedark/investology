@@ -127,7 +127,7 @@ export function useSnaptrade(user: User | null) {
       const cashBalance = typeof payload.cashBalance === 'number' && Number.isFinite(payload.cashBalance)
         ? payload.cashBalance
         : null;
-      const cashSynced = Boolean(payload.cashSynced);
+      const cashSynced = Boolean(payload.cashSynced) && cashBalance !== null;
 
       await onData({ transactions, cashBalance, cashSynced });
       await setDoc(

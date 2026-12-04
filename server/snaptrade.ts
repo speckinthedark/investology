@@ -56,8 +56,7 @@ export function normalizeSnaptradePositions(rawPositions: RawSnaptradePosition[]
   const positionMap = new Map<string, { shares: number; weightedCost: number }>();
 
   for (const pos of rawPositions) {
-    const ticker = (pos.symbol?.symbol?.raw_symbol ?? pos.symbol?.symbol?.symbol ?? '')
-      .trim()
+    const ticker = (pos.symbol?.symbol?.raw_symbol?.trim() || pos.symbol?.symbol?.symbol?.trim() || '')
       .toUpperCase()
       .replace(/\//g, '-');
     if (!ticker || !pos.units || !Number.isFinite(pos.units) || pos.units <= 0) {
@@ -227,7 +226,8 @@ export async function syncSnaptradeAccounts(
         try {
           const balances = await fetchAccountBalances(accountId);
           return Array.isArray(balances) ? balances : null;
-        } catch {
+        } catch (err) {
+          console.warn(`SnapTrade balance sync failed for account ${accountId}:`, err instanceof Error ? err.message : err);
           return null;
         }
       }),

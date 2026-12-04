@@ -209,9 +209,18 @@ export async function captureUserSnapshot(
         typeof syncedCash.cashBalance === 'number' &&
         Number.isFinite(syncedCash.cashBalance)
       ) {
-        cashBalance = syncedCash.cashBalance;
         if (deps.saveCashBalance) {
-          await deps.saveCashBalance(uid, cashBalance, 'snaptrade');
+          try {
+            await deps.saveCashBalance(uid, syncedCash.cashBalance, 'snaptrade');
+            cashBalance = syncedCash.cashBalance;
+          } catch (err) {
+            console.warn(
+              `SnapTrade cash persistence failed for user ${uid}; keeping stored cash:`,
+              err instanceof Error ? err.message : err,
+            );
+          }
+        } else {
+          cashBalance = syncedCash.cashBalance;
         }
       }
     } catch (err) {

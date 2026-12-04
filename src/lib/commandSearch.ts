@@ -26,6 +26,13 @@ const GROUP_ORDER: Record<CommandGroup, number> = {
   Actions: 2,
 };
 
+export const COMMAND_GROUPS: readonly CommandGroup[] = ['Holdings', 'Navigation', 'Actions'];
+
+export type CommandSection = {
+  title: string;
+  items: CommandItem[];
+};
+
 const NEXT_CURRENCY: Record<Currency, Currency> = {
   USD: 'INR',
   INR: 'AUD',
@@ -189,6 +196,7 @@ function scoreCommandItem(item: CommandItem, queryLower: string): number | null 
   const label = item.label.toLowerCase();
   const ticker = item.ticker?.toLowerCase() ?? '';
   const subtitle = item.subtitle?.toLowerCase() ?? '';
+  const labelWords = label.split(/\s+/).filter(Boolean);
   const keywords = item.keywords.map((keyword) => keyword.toLowerCase());
 
   if (ticker === queryLower || label === queryLower) {
@@ -197,16 +205,47 @@ function scoreCommandItem(item: CommandItem, queryLower: string): number | null 
   if ((ticker && ticker.startsWith(queryLower)) || label.startsWith(queryLower)) {
     return 1;
   }
-  if (keywords.some((keyword) => keyword.startsWith(queryLower))) {
+  if (labelWords.some((word) => word.startsWith(queryLower))) {
     return 2;
   }
-  if ((ticker && ticker.includes(queryLower)) || label.includes(queryLower)) {
+  if (keywords.some((keyword) => keyword.startsWith(queryLower))) {
     return 3;
   }
-  if (subtitle.includes(queryLower) || keywords.some((keyword) => keyword.includes(queryLower))) {
+  if ((ticker && ticker.includes(queryLower)) || label.includes(queryLower)) {
     return 4;
   }
+  if (subtitle.includes(queryLower) || keywords.some((keyword) => keyword.includes(queryLower))) {
+    return 5;
+  }
   return null;
+}
+
+/**
+ * Returns grouped sections (`Holdings`, `Navigation`, `Actions`) when the query
+ * is empty, or a single flat `"Results"` section preserving ranked order when non-empty.
+ */
+export function buildCommandSections(
+  filteredItems: CommandItem[],
+  query: string,
+): CommandSection[] {
+  if (query.trim().length > 0) {
+    return filteredItems.length > 0
+      ? [{ title: 'Results', items: filteredItems }]
+      : [];
+  }
+
+  const buckets: Record<CommandGroup, CommandItem[]> = {
+    Holdings: [],
+    Navigation: [],
+    Actions: [],
+  };
+  for (const item of filteredItems) {
+    buckets[item.group].push(item);
+  }
+
+  return COMMAND_GROUPS
+    .map((group) => ({ title: group, items: buckets[group] }))
+    .filter((section) => section.items.length > 0);
 }
 
 /**

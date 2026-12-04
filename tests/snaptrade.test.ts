@@ -83,8 +83,12 @@ test('normalizeSnaptradePositions normalizes slash tickers and merges multi-acco
   const res = normalizeSnaptradePositions([
     { symbol: { symbol: { raw_symbol: 'BRK/B' } }, units: 2, average_purchase_price: 400 },
     { symbol: { symbol: { symbol: 'BRK-B' } }, units: 2, average_purchase_price: 420 },
+    { symbol: { symbol: { raw_symbol: '', symbol: ' aapl ' } }, units: 3, average_purchase_price: 150 },
   ]);
-  assert.deepEqual(res, [{ ticker: 'BRK-B', shares: 4, averagePrice: 410 }]);
+  assert.deepEqual(res, [
+    { ticker: 'BRK-B', shares: 4, averagePrice: 410 },
+    { ticker: 'AAPL', shares: 3, averagePrice: 150 },
+  ]);
 });
 
 test('syncSnaptradeAccounts deduplicates non-USD FX lookups across accounts and converts cash', async () => {

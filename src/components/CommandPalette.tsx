@@ -22,8 +22,8 @@ import { useCurrency } from '../contexts/CurrencyContext';
 import { usePrivacy } from '../contexts/PrivacyContext';
 import {
   buildCommandItems,
+  buildCommandSections,
   filterCommandItems,
-  type CommandGroup,
   type CommandItem,
 } from '../lib/commandSearch';
 import { cn } from '../lib/utils';
@@ -43,8 +43,6 @@ interface Props {
   onSyncSnaptrade: () => void;
   onEditCash: () => void;
 }
-
-const GROUP_ORDER: readonly CommandGroup[] = ['Holdings', 'Navigation', 'Actions'];
 
 const NAV_ICONS: Record<string, ElementType> = {
   overview: LayoutDashboard,
@@ -109,23 +107,16 @@ export default function CommandPalette({
     [allItems, query],
   );
 
-  const sections = useMemo(() => {
-    const buckets: Record<CommandGroup, CommandItem[]> = {
-      Holdings: [],
-      Navigation: [],
-      Actions: [],
-    };
-    for (const item of filteredItems) {
-      buckets[item.group].push(item);
-    }
-    return GROUP_ORDER
-      .map((group) => ({ group, items: buckets[group] }))
-      .filter((section) => section.items.length > 0);
-  }, [filteredItems]);
+  const hasQuery = query.trim().length > 0;
+
+  const sections = useMemo(
+    () => buildCommandSections(filteredItems, query),
+    [filteredItems, query],
+  );
 
   const orderedItems = useMemo(
-    () => sections.flatMap((section) => section.items),
-    [sections],
+    () => (hasQuery ? filteredItems : sections.flatMap((section) => section.items)),
+    [hasQuery, filteredItems, sections],
   );
 
   const safeActiveIndex = orderedItems.length > 0
@@ -286,9 +277,9 @@ export default function CommandPalette({
                 </div>
               ) : (
                 sections.map((section, sectionIdx) => (
-                  <div key={section.group} className={sectionIdx > 0 ? 'mt-2' : undefined}>
+                  <div key={section.title} className={sectionIdx > 0 ? 'mt-2' : undefined}>
                     <div className="px-4 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500 select-none">
-                      {section.group}
+                      {section.title}
                     </div>
                     <div className="flex flex-col gap-0.5 px-2">
                       {section.items.map((item) => {
@@ -309,6 +300,7 @@ export default function CommandPalette({
                             aria-selected={isActive}
                             data-command-index={itemIndex}
                             onClick={() => executeItem(item)}
+                            onFocus={() => setActiveIndex(itemIndex)}
                             onMouseMove={() => {
                               if (activeIndex !== itemIndex) {
                                 setActiveIndex(itemIndex);
@@ -369,6 +361,19 @@ export default function CommandPalette({
                                 </div>
                               )}
                             </div>
+
+                            {hasQuery && (
+                              <span
+                                className={cn(
+                                  'px-1.5 py-0.5 rounded text-[10px] font-medium border shrink-0',
+                                  isActive
+                                    ? 'bg-zinc-700/60 border-zinc-600 text-zinc-200'
+                                    : 'bg-zinc-800/80 border-zinc-700/60 text-zinc-400',
+                                )}
+                              >
+                                {item.group}
+                              </span>
+                            )}
 
                             {isActive && (
                               <CornerDownLeft className="w-3.5 h-3.5 text-violet-400 shrink-0" />
