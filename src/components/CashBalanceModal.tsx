@@ -54,7 +54,7 @@ export default function CashBalanceModal({ currentBalance, onSave, onClose }: Pr
               onKeyDown={(e) => e.key === 'Enter' && handleSave()}
               placeholder="0.00"
               autoFocus
-              className="w-full pl-8 pr-14 py-3 bg-zinc-800 border border-zinc-700 rounded-xl text-white text-sm font-mono tabular-nums focus:outline-none focus:border-zinc-500 transition-colors"
+              className="w-full pl-8 pr-14 py-3 bg-zinc-800 border border-zinc-700 rounded-xl text-white text-sm font-mono tabular-nums focus:outline-none focus:border-zinc-500 transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
             <span className="absolute right-3 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-zinc-700/70 text-[10px] font-bold tracking-widest text-zinc-400 select-none">
               USD

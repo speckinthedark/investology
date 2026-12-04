@@ -295,7 +295,11 @@ function StatCard({
       ) : (
         <div className={cn('text-3xl font-light tracking-tighter tabular-nums', color)}>{value}</div>
       )}
-      <div className="text-[10px] text-zinc-600 leading-snug tabular-nums">{sub}</div>
+      {isLoading ? (
+        <div className="h-3.5 w-20 rounded bg-zinc-800/70 animate-pulse" />
+      ) : (
+        <div className="text-[10px] text-zinc-600 leading-snug tabular-nums">{sub}</div>
+      )}
     </div>
   );
 }
@@ -364,7 +368,7 @@ function HoldingRow({
       type="button"
       onClick={() => onResearchTicker(holding.ticker)}
       aria-label={`Research ${holding.ticker}`}
-      className="w-[calc(100%+1rem)] text-left grid grid-cols-[1.4fr_1.8fr_1fr_1fr_0.8fr_80px] gap-3 py-3 border-b border-zinc-800/50 last:border-0 items-center hover:bg-zinc-800/40 -mx-2 px-2 rounded-lg transition-colors cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+      className="w-[calc(100%+1rem)] text-left grid grid-cols-[1.4fr_1.8fr_1fr_1fr_0.8fr_80px] gap-3 py-3 border-b border-zinc-800/50 last:border-0 items-center hover:bg-zinc-800/40 -mx-2 px-2 rounded-lg transition-colors cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/60"
     >
       <div className="flex items-center gap-2 min-w-0">
         <TickerLogo ticker={holding.ticker} size="sm" />

@@ -23,7 +23,7 @@ type Status = 'idle' | 'loading' | 'success' | 'error';
 export default function ResearchTab({ holdings, initialTicker, onTickerChange }: Props) {
   const [detail, setDetail] = useState<StockDetail | null>(null);
   const [insights, setInsights] = useState<StockInsights | null>(null);
-  const [status, setStatus] = useState<Status>('idle');
+  const [status, setStatus] = useState<Status>(() => (initialTicker?.trim() ? 'loading' : 'idle'));
   const [errorMsg, setErrorMsg] = useState('');
 
   const mountedRef = useRef(true);

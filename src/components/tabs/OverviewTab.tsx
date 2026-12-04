@@ -594,7 +594,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                       )}
                     </td>
                     <td className="px-6 py-5 w-28">
-                      {p?.history && p.history.length > 0 ? (() => {
+                      {p?.history && p.history.length >= 2 ? (() => {
                         const first = p.history[0].price;
                         const last = p.history[p.history.length - 1].price;
                         const sparkColor = last >= first ? '#34d399' : '#f87171';

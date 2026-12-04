@@ -113,7 +113,7 @@ function KPIHeader({
   if (!isHero) {
     return (
       <div className="h-12 bg-zinc-900 border-b border-zinc-800 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
           {isHidden ? (
             <span className="text-sm sm:text-base font-bold text-white tabular-nums whitespace-nowrap">
               {HIDDEN}
@@ -121,7 +121,7 @@ function KPIHeader({
           ) : isLoadingPrices ? (
             <div className="h-5 w-24 rounded bg-zinc-800 animate-pulse" aria-label="Loading portfolio value" />
           ) : (
-            <span className="text-sm sm:text-base font-bold text-white tabular-nums whitespace-nowrap">
+            <span className="text-sm sm:text-base font-bold text-white tabular-nums whitespace-nowrap truncate min-w-0">
               {formatMoney(totalPortfolioValue)}
             </span>
           )}
@@ -131,7 +131,7 @@ function KPIHeader({
           ) : (
             <span
               className={cn(
-                'text-xs font-bold tabular-nums whitespace-nowrap',
+                'text-xs font-bold tabular-nums whitespace-nowrap shrink-0',
                 totalDayChange >= 0 ? 'text-emerald-400' : 'text-rose-400',
               )}
             >
@@ -146,7 +146,7 @@ function KPIHeader({
             onClick={cycleCurrency}
             className="px-1.5 py-0.5 rounded text-[9px] font-black tracking-widest text-zinc-500 hover:text-zinc-300 border border-zinc-700/60 hover:border-zinc-500 transition-colors shrink-0"
             title="Toggle currency"
-            aria-label="Toggle currency"
+            aria-label={`Display currency: ${currency}. Click to switch.`}
           >
             {currency}
           </button>
@@ -225,7 +225,7 @@ function KPIHeader({
               onClick={cycleCurrency}
               className="px-1.5 py-0.5 rounded text-[9px] font-black tracking-widest text-zinc-500 hover:text-zinc-300 border border-zinc-700/60 hover:border-zinc-500 transition-colors"
               title="Toggle currency"
-              aria-label="Toggle currency"
+              aria-label={`Display currency: ${currency}. Click to switch.`}
             >
               {currency}
             </button>
