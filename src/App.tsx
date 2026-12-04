@@ -860,6 +860,7 @@ function AppShell({
                 {activeTab === 'research' && (
                   <ResearchTab
                     holdings={holdings}
+                    valuations={valuations}
                     initialTicker={activeTab === 'research' ? routeTicker : null}
                     onTickerChange={(ticker) => onNavigate('research', ticker)}
                     onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
