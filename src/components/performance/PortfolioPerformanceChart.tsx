@@ -13,6 +13,7 @@ import {
 import type { DotItemDotProps } from 'recharts/types/util/types';
 import { Calendar, RefreshCw, TrendingUp } from 'lucide-react';
 import { usePrivacy, HIDDEN } from '../../contexts/PrivacyContext';
+import { useCurrency } from '../../contexts/CurrencyContext';
 import { buildPerformanceSeries, type ChartDataPoint } from '../../lib/performanceMath';
 import { cn } from '../../lib/utils';
 import { fetchBenchmarks } from '../../services/stockService';
@@ -112,36 +113,6 @@ function fmtPctAxis(v: number): string {
   return `${normalized > 0 ? '+' : ''}${normalized}%`;
 }
 
-function fmtCurrency(v: number): string {
-  const abs = Math.abs(v).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return `${v < 0 ? '−' : ''}$${abs}`;
-}
-
-function fmtSignedCurrency(v: number): string {
-  const abs = Math.abs(v).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return `${v >= 0 ? '+' : '−'}$${abs}`;
-}
-
-function fmtValueAxis(v: number, isHidden: boolean): string {
-  if (isHidden) return HIDDEN;
-  const abs = Math.abs(v);
-  const sign = v < 0 ? '−' : '';
-  if (abs >= 1_000_000) {
-    return `${sign}$${Number((abs / 1_000_000).toFixed(2))}M`;
-  }
-  if (abs >= 1_000) {
-    const decimals = abs < 100_000 ? 1 : 0;
-    return `${sign}$${Number((abs / 1_000).toFixed(decimals))}k`;
-  }
-  return `${sign}$${abs.toFixed(0)}`;
-}
-
 function fmtShares(shares: number): string {
   return shares.toLocaleString(undefined, {
     minimumFractionDigits: 0,
@@ -236,6 +207,7 @@ function ChartTooltipContent({
   showQqq,
   isHidden,
 }: CustomTooltipProps) {
+  const { formatMoney } = useCurrency();
   if (!active || !payload?.length) return null;
   const point = payload[0]?.payload;
   if (!point) return null;
@@ -310,7 +282,7 @@ function ChartTooltipContent({
               Total Value
             </span>
             <span className="font-bold text-white tabular-nums">
-              {isHidden ? HIDDEN : fmtCurrency(point.totalValue)}
+              {isHidden ? HIDDEN : formatMoney(point.totalValue)}
             </span>
           </div>
           <div className="flex items-center justify-between gap-4">
@@ -319,7 +291,7 @@ function ChartTooltipContent({
               Cost Basis
             </span>
             <span className="font-semibold text-zinc-300 tabular-nums">
-              {isHidden ? HIDDEN : fmtCurrency(point.costBasis)}
+              {isHidden ? HIDDEN : formatMoney(point.costBasis)}
             </span>
           </div>
           <div className="flex items-center justify-between gap-4 pt-1 mt-0.5 border-t border-zinc-800">
@@ -330,7 +302,7 @@ function ChartTooltipContent({
                 isHidden ? 'text-zinc-300' : unrealizedGain >= 0 ? 'text-emerald-400' : 'text-rose-400',
               )}
             >
-              {isHidden ? HIDDEN : fmtSignedCurrency(unrealizedGain)}
+              {isHidden ? HIDDEN : formatMoney(unrealizedGain, { signed: true })}
             </span>
           </div>
         </div>
@@ -456,6 +428,7 @@ export default function PortfolioPerformanceChart({
   onCaptureSnapshot,
 }: PortfolioPerformanceChartProps) {
   const isHidden = usePrivacy();
+  const { formatMoney } = useCurrency();
   const [range, setRange] = useState<BenchmarkRange>('1M');
   const [mode, setMode] = useState<ChartMode>('return');
   const [showSpy, setShowSpy] = useState(true);
@@ -650,7 +623,7 @@ export default function PortfolioPerformanceChart({
                 Recorded Value
               </div>
               <div className="text-sm font-bold text-violet-400 mt-0.5 tabular-nums">
-                {isHidden ? HIDDEN : fmtCurrency(dayOne.totalValue)}
+                {isHidden ? HIDDEN : formatMoney(dayOne.totalValue)}
               </div>
             </div>
           </div>
@@ -955,12 +928,12 @@ export default function PortfolioPerformanceChart({
               <YAxis
                 axisLine={false}
                 tickLine={false}
-                width={mode === 'value' ? 58 : 52}
+                width={mode === 'value' ? 64 : 52}
                 domain={['auto', 'auto']}
                 padding={{ top: 14, bottom: 14 }}
                 tick={{ fontSize: 10, fill: '#71717a', style: { fontVariantNumeric: 'tabular-nums' } }}
                 tickFormatter={(v: number) =>
-                  mode === 'return' ? fmtPctAxis(v) : fmtValueAxis(v, isHidden)
+                  mode === 'return' ? fmtPctAxis(v) : isHidden ? HIDDEN : formatMoney(v, { compact: true })
                 }
               />
 

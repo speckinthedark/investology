@@ -613,9 +613,11 @@ export default function App() {
                     stockPrices={stockPrices}
                     cashBalance={cashBalance}
                     totalPortfolioValue={totalPortfolioValue}
+                    isInitialPricesLoading={isInitialPricesLoading}
                     onDeleteHolding={handleDeleteHolding}
                     onSelectAsset={setSelectedAsset}
                     onResearchTicker={(ticker) => navigate('research', ticker)}
+                    onNavigateToConnections={() => navigate('connections', null)}
                   />
                 )}
                 {activeTab === 'transactions' && (
@@ -636,6 +638,8 @@ export default function App() {
                     isSnapshotsLoading={isSnapshotsLoading}
                     isCapturingSnapshot={isCapturingSnapshot}
                     onCaptureSnapshot={captureSnapshot}
+                    onResearchTicker={(ticker) => navigate('research', ticker)}
+                    isInitialPricesLoading={isInitialPricesLoading}
                   />
                 )}
                 {activeTab === 'deep-dive' && (

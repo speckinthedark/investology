@@ -1,9 +1,11 @@
 import { useMemo, useState, ElementType } from 'react';
-import { ResponsiveContainer, AreaChart, Area, PieChart, Pie, Cell } from 'recharts';
+import { ResponsiveContainer, AreaChart, Area } from 'recharts';
 import { TrendingUp, TrendingDown, Activity, BarChart3 } from 'lucide-react';
 import { Holding, PortfolioSnapshot, StockData } from '../../types';
 import { cn } from '../../lib/utils';
 import { usePrivacy, HIDDEN } from '../../contexts/PrivacyContext';
+import { useCurrency } from '../../contexts/CurrencyContext';
+import type { FormatMoneyOptions } from '../../lib/currency';
 import TickerLogo from '../shared/TickerLogo';
 import PortfolioPerformanceChart from '../performance/PortfolioPerformanceChart';
 
@@ -16,6 +18,8 @@ interface Props {
   isSnapshotsLoading: boolean;
   isCapturingSnapshot: boolean;
   onCaptureSnapshot: () => Promise<void>;
+  onResearchTicker: (ticker: string) => void;
+  isInitialPricesLoading?: boolean;
 }
 
 type EnrichedHolding = Holding & {
@@ -27,30 +31,10 @@ type EnrichedHolding = Holding & {
   weight: number;
   beta: number | null;
   history: { date: string; price: number }[];
-  sector: string;
 };
 
 type SortKey = 'gainPct' | 'gainDollar' | 'marketValue' | 'weight';
 type SortDir = 'asc' | 'desc';
-
-const SECTOR_COLORS: Record<string, string> = {
-  Technology: '#a78bfa',
-  Financials: '#60a5fa',
-  Healthcare: '#34d399',
-  Energy: '#f59e0b',
-  'Consumer Cyclical': '#fb7185',
-  'Consumer Defensive': '#f97316',
-  Industrials: '#94a3b8',
-  'Communication Services': '#22d3ee',
-  'Real Estate': '#84cc16',
-  Materials: '#a3e635',
-  Utilities: '#facc15',
-  Other: '#71717a',
-};
-
-function sectorColor(name: string): string {
-  return SECTOR_COLORS[name] ?? '#71717a';
-}
 
 export default function PerformanceTab({
   holdings,
@@ -61,8 +45,11 @@ export default function PerformanceTab({
   isSnapshotsLoading,
   isCapturingSnapshot,
   onCaptureSnapshot,
+  onResearchTicker,
+  isInitialPricesLoading,
 }: Props) {
   const isHidden = usePrivacy();
+  const { formatMoney } = useCurrency();
   const [sortKey, setSortKey] = useState<SortKey>('gainPct');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
 
@@ -83,7 +70,6 @@ export default function PerformanceTab({
       weight,
       beta: stockPrices[h.ticker]?.beta ?? null,
       history: stockPrices[h.ticker]?.history ?? [],
-      sector: stockPrices[h.ticker]?.sector ?? 'Other',
     };
   }), [holdings, stockPrices, totalStockValue]);
 
@@ -129,19 +115,9 @@ export default function PerformanceTab({
     return { winners, losers, maxAbs };
   }, [enriched]);
 
-  const sectorData = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const h of enriched) {
-      map[h.sector] = (map[h.sector] ?? 0) + h.marketValue;
-    }
-    return Object.entries(map)
-      .map(([name, value]) => ({
-        name,
-        value,
-        pct: totalStockValue > 0 ? (value / totalStockValue) * 100 : 0,
-      }))
-      .sort((a, b) => b.value - a.value);
-  }, [enriched, totalStockValue]);
+  const hasMissingInitialPrices = Boolean(
+    isInitialPricesLoading && holdings.some((h) => !stockPrices[h.ticker]),
+  );
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
@@ -151,9 +127,6 @@ export default function PerformanceTab({
       setSortDir('desc');
     }
   }
-
-  const fmt$ = (v: number) =>
-    `${v >= 0 ? '+' : '−'}$${Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   return (
     <div className="flex flex-col gap-6">
@@ -169,10 +142,11 @@ export default function PerformanceTab({
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         <StatCard
           label="Unrealized P/L"
-          value={isHidden ? HIDDEN : fmt$(unrealizedPL)}
-          sub={isHidden ? `${HIDDEN} cost basis` : `$${totalCostBasis.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} cost basis`}
+          value={isHidden ? HIDDEN : formatMoney(unrealizedPL, { signed: true })}
+          sub={isHidden ? `${HIDDEN} cost basis` : `${formatMoney(totalCostBasis)} cost basis`}
           positive={unrealizedPL >= 0}
           icon={unrealizedPL >= 0 ? TrendingUp : TrendingDown}
+          isLoading={!isHidden && hasMissingInitialPrices}
         />
         <StatCard
           label="Total Gain"
@@ -180,6 +154,7 @@ export default function PerformanceTab({
           sub="vs cost basis"
           positive={simpleReturn >= 0}
           icon={simpleReturn >= 0 ? TrendingUp : TrendingDown}
+          isLoading={hasMissingInitialPrices}
         />
         <StatCard
           label="Best Performer"
@@ -187,6 +162,7 @@ export default function PerformanceTab({
           sub={bestPerformer?.ticker ?? 'No holdings'}
           positive={bestPerformer ? bestPerformer.gainPct >= 0 : null}
           icon={TrendingUp}
+          isLoading={hasMissingInitialPrices}
         />
         <StatCard
           label="Worst Performer"
@@ -194,6 +170,7 @@ export default function PerformanceTab({
           sub={worstPerformer?.ticker ?? 'No holdings'}
           positive={worstPerformer ? worstPerformer.gainPct >= 0 : null}
           icon={TrendingDown}
+          isLoading={hasMissingInitialPrices}
         />
         <StatCard
           label="Portfolio Beta"
@@ -201,6 +178,7 @@ export default function PerformanceTab({
           sub={portfolioBeta != null ? 'weighted by mkt value' : 'No beta data'}
           positive={null}
           icon={Activity}
+          isLoading={hasMissingInitialPrices}
         />
       </div>
 
@@ -226,7 +204,15 @@ export default function PerformanceTab({
                   <div className="text-[9px] font-bold uppercase tracking-widest text-zinc-600">History</div>
                 </div>
                 {sorted.map((h) => (
-                  <HoldingRow key={h.ticker} holding={h} isHidden={isHidden} maxAbsGainPct={maxAbsGainPct} />
+                  <HoldingRow
+                    key={h.ticker}
+                    holding={h}
+                    isHidden={isHidden}
+                    maxAbsGainPct={maxAbsGainPct}
+                    isLoading={Boolean(isInitialPricesLoading && !stockPrices[h.ticker])}
+                    formatMoney={formatMoney}
+                    onResearchTicker={onResearchTicker}
+                  />
                 ))}
               </div>
             </div>
@@ -239,59 +225,41 @@ export default function PerformanceTab({
           <div className="bg-zinc-900 rounded-xl p-6 border border-zinc-800">
             <div className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 mb-1">Top Contributors</div>
             <p className="text-xs text-zinc-600 mb-5">Dollar P/L · top 3 winners & bottom 2 losers</p>
-            {topContributors.winners.length === 0 && topContributors.losers.length === 0 ? (
+            {hasMissingInitialPrices && topContributors.winners.length === 0 && topContributors.losers.length === 0 ? (
+              <div className="flex flex-col gap-2" aria-label="Loading top contributors">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-7 w-full rounded bg-zinc-800/70 animate-pulse" />
+                ))}
+              </div>
+            ) : topContributors.winners.length === 0 && topContributors.losers.length === 0 ? (
               <div className="flex items-center justify-center h-24 text-zinc-600 text-sm italic">No data</div>
             ) : (
               <div className="flex flex-col gap-1">
                 {topContributors.winners.map((h) => (
-                  <ContributorRow key={h.ticker} holding={h} maxAbs={topContributors.maxAbs} isWinner={true} isHidden={isHidden} />
+                  <ContributorRow
+                    key={h.ticker}
+                    holding={h}
+                    maxAbs={topContributors.maxAbs}
+                    isWinner={true}
+                    isHidden={isHidden}
+                    formatMoney={formatMoney}
+                    onResearchTicker={onResearchTicker}
+                  />
                 ))}
                 {topContributors.losers.length > 0 && (
                   <div className="h-px bg-zinc-800 my-1" />
                 )}
                 {topContributors.losers.map((h) => (
-                  <ContributorRow key={h.ticker} holding={h} maxAbs={topContributors.maxAbs} isWinner={false} isHidden={isHidden} />
+                  <ContributorRow
+                    key={h.ticker}
+                    holding={h}
+                    maxAbs={topContributors.maxAbs}
+                    isWinner={false}
+                    isHidden={isHidden}
+                    formatMoney={formatMoney}
+                    onResearchTicker={onResearchTicker}
+                  />
                 ))}
-              </div>
-            )}
-          </div>
-
-          {/* Sector Breakdown */}
-          <div className="bg-zinc-900 rounded-xl p-6 border border-zinc-800">
-            <div className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 mb-5">Sector Breakdown</div>
-            {sectorData.length === 0 ? (
-              <div className="flex items-center justify-center h-24 text-zinc-600 text-sm italic">No data</div>
-            ) : (
-              <div className="flex items-start gap-4">
-                <div className="flex-shrink-0" style={{ width: 90, height: 90 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={sectorData}
-                        dataKey="value"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={28}
-                        outerRadius={44}
-                        strokeWidth={0}
-                        isAnimationActive={false}
-                      >
-                        {sectorData.map((entry) => (
-                          <Cell key={entry.name} fill={sectorColor(entry.name)} />
-                        ))}
-                      </Pie>
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="flex flex-col gap-2 min-w-0 pt-1">
-                  {sectorData.map((s) => (
-                    <div key={s.name} className="flex items-center gap-2">
-                      <div className="w-2 h-2 rounded-sm flex-shrink-0" style={{ backgroundColor: sectorColor(s.name) }} />
-                      <span className="text-xs text-zinc-400 truncate">{s.name}</span>
-                      <span className="text-xs font-bold text-white ml-auto pl-2 flex-shrink-0">{s.pct.toFixed(1)}%</span>
-                    </div>
-                  ))}
-                </div>
               </div>
             )}
           </div>
@@ -306,30 +274,47 @@ export default function PerformanceTab({
 // ── Sub-components ───────────────────────────────────────────────────────────
 
 function StatCard({
-  label, value, sub, positive, icon: Icon,
+  label, value, sub, positive, icon: Icon, isLoading,
 }: {
   label: string;
   value: string;
   sub: string;
   positive: boolean | null;
   icon: ElementType;
+  isLoading?: boolean;
 }) {
-  const color = positive === null ? 'text-zinc-500' : positive ? 'text-emerald-400' : 'text-rose-400';
+  const color = isLoading || positive === null ? 'text-zinc-500' : positive ? 'text-emerald-400' : 'text-rose-400';
   return (
     <div className="bg-zinc-900 rounded-xl p-6 border border-zinc-800 flex flex-col gap-3">
       <div className="flex items-center justify-between">
         <div className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{label}</div>
         <Icon className={cn('w-4 h-4 shrink-0', color)} />
       </div>
-      <div className={cn('text-3xl font-light tracking-tighter', color)}>{value}</div>
-      <div className="text-[10px] text-zinc-600 leading-snug">{sub}</div>
+      {isLoading ? (
+        <div className="h-9 w-28 rounded bg-zinc-800 animate-pulse" aria-label={`Loading ${label}`} />
+      ) : (
+        <div className={cn('text-3xl font-light tracking-tighter tabular-nums', color)}>{value}</div>
+      )}
+      <div className="text-[10px] text-zinc-600 leading-snug tabular-nums">{sub}</div>
     </div>
   );
 }
 
-function Sparkline({ ticker, history }: { ticker: string; history: { date: string; price: number }[] }) {
+function Sparkline({
+  ticker,
+  history,
+  isLoading,
+}: {
+  ticker: string;
+  history: { date: string; price: number }[];
+  isLoading?: boolean;
+}) {
   if (history.length < 2) {
-    return <div className="h-6 w-full bg-zinc-800 rounded animate-pulse" />;
+    return isLoading ? (
+      <div className="h-6 w-full bg-zinc-800 rounded animate-pulse" aria-label={`Loading ${ticker} history`} />
+    ) : (
+      <span className="text-[10px] text-zinc-600">No data</span>
+    );
   }
   const first = history[0].price;
   const last = history[history.length - 1].price;
@@ -359,44 +344,74 @@ function Sparkline({ ticker, history }: { ticker: string; history: { date: strin
 }
 
 function HoldingRow({
-  holding, isHidden, maxAbsGainPct,
+  holding, isHidden, maxAbsGainPct, isLoading, formatMoney, onResearchTicker,
 }: {
   holding: EnrichedHolding;
   isHidden: boolean;
   maxAbsGainPct: number;
+  isLoading: boolean;
+  formatMoney: (usdAmount: number, opts?: FormatMoneyOptions) => string;
+  onResearchTicker: (ticker: string) => void;
 }) {
   const positive = holding.gainPct >= 0;
   const barWidth = maxAbsGainPct > 0 ? (Math.abs(holding.gainPct) / maxAbsGainPct) * 100 : 0;
   const barColor = positive ? '#34d399' : '#f87171';
-  const gainLabel = isHidden
-    ? HIDDEN
-    : `${holding.gainDollar >= 0 ? '+' : '−'}$${Math.abs(holding.gainDollar).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const valueLabel = isHidden
-    ? HIDDEN
-    : `$${holding.marketValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const gainLabel = isHidden ? HIDDEN : formatMoney(holding.gainDollar, { signed: true });
+  const valueLabel = isHidden ? HIDDEN : formatMoney(holding.marketValue);
 
   return (
-    <div className="grid grid-cols-[1.4fr_1.8fr_1fr_1fr_0.8fr_80px] gap-3 py-3 border-b border-zinc-800/50 last:border-0 items-center hover:bg-zinc-800/30 -mx-2 px-2 rounded-lg transition-colors">
-      <div className="flex items-center gap-2">
+    <button
+      type="button"
+      onClick={() => onResearchTicker(holding.ticker)}
+      aria-label={`Research ${holding.ticker}`}
+      className="w-[calc(100%+1rem)] text-left grid grid-cols-[1.4fr_1.8fr_1fr_1fr_0.8fr_80px] gap-3 py-3 border-b border-zinc-800/50 last:border-0 items-center hover:bg-zinc-800/40 -mx-2 px-2 rounded-lg transition-colors cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+    >
+      <div className="flex items-center gap-2 min-w-0">
         <TickerLogo ticker={holding.ticker} size="sm" />
-        <span className="text-sm font-bold text-white">{holding.ticker}</span>
+        <span className="text-sm font-bold text-white group-hover:text-blue-400 transition-colors truncate">{holding.ticker}</span>
       </div>
-      <div className="flex items-center gap-2">
-        <span className={cn('text-sm font-bold w-14 flex-shrink-0', positive ? 'text-emerald-400' : 'text-rose-400')}>
-          {holding.gainPct >= 0 ? '+' : ''}{holding.gainPct.toFixed(2)}%
-        </span>
-        <div className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-          <div
-            className="h-full rounded-full transition-all"
-            style={{ width: `${barWidth}%`, backgroundColor: barColor, opacity: 0.75 }}
-          />
-        </div>
-      </div>
-      <div className={cn('text-sm', positive ? 'text-emerald-400' : 'text-rose-400')}>{gainLabel}</div>
-      <div className="text-sm text-zinc-400">{valueLabel}</div>
-      <div className="text-sm text-zinc-400">{holding.weight.toFixed(1)}%</div>
-      <Sparkline ticker={holding.ticker} history={holding.history} />
-    </div>
+      {isLoading ? (
+        <>
+          <div className="flex items-center gap-2">
+            <div className="h-4 w-14 rounded bg-zinc-800 animate-pulse flex-shrink-0" />
+            <div className="flex-1 h-1.5 bg-zinc-800 rounded-full animate-pulse" />
+          </div>
+          <div>
+            {isHidden ? (
+              <span className="text-sm text-zinc-400 tabular-nums">{HIDDEN}</span>
+            ) : (
+              <div className="h-4 w-20 rounded bg-zinc-800 animate-pulse" />
+            )}
+          </div>
+          <div>
+            {isHidden ? (
+              <span className="text-sm text-zinc-400 tabular-nums">{HIDDEN}</span>
+            ) : (
+              <div className="h-4 w-20 rounded bg-zinc-800 animate-pulse" />
+            )}
+          </div>
+          <div className="h-4 w-10 rounded bg-zinc-800 animate-pulse" />
+        </>
+      ) : (
+        <>
+          <div className="flex items-center gap-2">
+            <span className={cn('text-sm font-bold w-16 flex-shrink-0 tabular-nums', positive ? 'text-emerald-400' : 'text-rose-400')}>
+              {holding.gainPct >= 0 ? '+' : ''}{holding.gainPct.toFixed(2)}%
+            </span>
+            <div className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all"
+                style={{ width: `${barWidth}%`, backgroundColor: barColor, opacity: 0.75 }}
+              />
+            </div>
+          </div>
+          <div className={cn('text-sm tabular-nums', positive ? 'text-emerald-400' : 'text-rose-400')}>{gainLabel}</div>
+          <div className="text-sm text-zinc-400 tabular-nums">{valueLabel}</div>
+          <div className="text-sm text-zinc-400 tabular-nums">{holding.weight.toFixed(1)}%</div>
+        </>
+      )}
+      <Sparkline ticker={holding.ticker} history={holding.history} isLoading={isLoading} />
+    </button>
   );
 }
 
@@ -412,6 +427,7 @@ function HeaderCell({
   const isActive = sortKey === activeSortKey;
   return (
     <button
+      type="button"
       onClick={() => onSort(sortKey)}
       className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-widest text-zinc-600 hover:text-zinc-400 transition-colors"
     >
@@ -424,22 +440,29 @@ function HeaderCell({
 }
 
 function ContributorRow({
-  holding, maxAbs, isWinner, isHidden,
+  holding, maxAbs, isWinner, isHidden, formatMoney, onResearchTicker,
 }: {
   holding: EnrichedHolding;
   maxAbs: number;
   isWinner: boolean;
   isHidden: boolean;
+  formatMoney: (usdAmount: number, opts?: FormatMoneyOptions) => string;
+  onResearchTicker: (ticker: string) => void;
 }) {
   const barPct = (Math.abs(holding.gainDollar) / maxAbs) * 46;
   const color = isWinner ? '#34d399' : '#f87171';
   const label = isHidden
     ? HIDDEN
-    : `${isWinner ? '+' : '−'}$${Math.abs(holding.gainDollar).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+    : formatMoney(holding.gainDollar, { signed: true, decimals: 0 });
 
   return (
-    <div className="flex items-center gap-2 h-7">
-      <span className="w-10 text-xs font-bold text-white flex-shrink-0">{holding.ticker}</span>
+    <button
+      type="button"
+      onClick={() => onResearchTicker(holding.ticker)}
+      aria-label={`Research ${holding.ticker}`}
+      className="w-[calc(100%+1rem)] -mx-2 px-2 rounded-lg hover:bg-zinc-800/40 transition-colors cursor-pointer flex items-center gap-2 h-8 text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+    >
+      <span className="w-12 truncate text-xs font-bold text-white group-hover:text-blue-400 transition-colors flex-shrink-0">{holding.ticker}</span>
       <div className="flex-1 flex justify-end">
         {!isWinner && (
           <div className="h-3.5 rounded-sm opacity-75" style={{ width: `${barPct}%`, backgroundColor: color }} />
@@ -451,7 +474,7 @@ function ContributorRow({
           <div className="h-3.5 rounded-sm opacity-75" style={{ width: `${barPct}%`, backgroundColor: color }} />
         )}
       </div>
-      <span className="w-16 text-right text-xs font-bold flex-shrink-0" style={{ color }}>{label}</span>
-    </div>
+      <span className="w-20 text-right text-xs font-bold tabular-nums flex-shrink-0" style={{ color }}>{label}</span>
+    </button>
   );
 }
