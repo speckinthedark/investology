@@ -100,7 +100,13 @@ export function useSnaptrade(user: User | null) {
     }
   };
 
-  const sync = async (onData: (txs: Omit<Transaction, 'id'>[]) => Promise<void>) => {
+  const sync = async (
+    onData: (result: {
+      transactions: Omit<Transaction, 'id'>[];
+      cashBalance: number | null;
+      cashSynced: boolean;
+    }) => Promise<void>,
+  ) => {
     if (!user || !credentials) return;
     setIsSyncing(true);
     setSyncError(false);
@@ -112,14 +118,31 @@ export function useSnaptrade(user: User | null) {
         body: JSON.stringify({ ...credentials, accountIds }),
       });
       if (!res.ok) throw new Error((await res.json()).error);
-      const { transactions } = await res.json() as { transactions: Omit<Transaction, 'id'>[] };
-      await onData(transactions);
+      const payload = await res.json() as {
+        transactions?: Omit<Transaction, 'id'>[];
+        cashBalance?: number | null;
+        cashSynced?: boolean;
+      };
+      const transactions = payload.transactions ?? [];
+      const cashBalance = typeof payload.cashBalance === 'number' && Number.isFinite(payload.cashBalance)
+        ? payload.cashBalance
+        : null;
+      const cashSynced = Boolean(payload.cashSynced);
+
+      await onData({ transactions, cashBalance, cashSynced });
       await setDoc(
         doc(db, 'users', user.uid, 'settings', SNAPTRADE_DOC),
         { lastSyncedAt: new Date().toISOString() },
         { merge: true },
       );
-      toast.success(`Synced ${transactions.length} transactions`);
+
+      if (cashSynced) {
+        toast.success(`Synced ${transactions.length} positions & cash`);
+      } else if (accountIds.length > 0) {
+        toast.success(`Synced ${transactions.length} positions (cash unavailable from broker — keeping manual balance)`);
+      } else {
+        toast.success(`Synced ${transactions.length} positions`);
+      }
     } catch (e: unknown) {
       setSyncError(true);
       toast.error(e instanceof Error ? e.message : 'Sync failed');

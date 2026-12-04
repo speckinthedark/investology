@@ -450,3 +450,62 @@ test('replaceHoldings sanitizes slash-containing Firestore doc IDs and prunes st
   assert.equal(store.get('BRK-B')?.shares, 4);
   assert.equal(store.get('OLD'), undefined);
 });
+
+test('SnapTrade sync with cashSynced true persists cashBalance via saveCashBalance and records it in snapshot', async () => {
+  const savedCashCalls: Array<{ uid: string; cashBalance: number; source: string }> = [];
+  const deps = makeMockDeps({
+    getCashBalance: async () => 500,
+    getSnaptradeSettings: async () => ({
+      clientId: 'c', consumerKey: 'k', snaptradeUserId: 's', userSecret: 'sec',
+      connectedAt: '', lastSyncedAt: null,
+      accounts: [{ id: 'acc1', name: 'Main', brokerage: 'IBKR', authorizationId: 'a1' }],
+    }),
+    fetchSnaptradeSync: async () => ({
+      positions: [{ ticker: 'MSFT', shares: 4, averagePrice: 400 }],
+      cashBalance: 1250,
+      cashSynced: true,
+    }),
+    saveCashBalance: async (uid, cashBalance, source) => {
+      savedCashCalls.push({ uid, cashBalance, source });
+    },
+    fetchQuote: async () => ({ price: 420, regularMarketTime: new Date('2026-12-03T21:00:00Z') }),
+  });
+
+  const res = await captureUserSnapshot(deps, 'u1', '2026-12-03', 'eod');
+  assert.equal(res.status, 'captured');
+  assert.equal(res.snapshot?.snaptradeSynced, true);
+  assert.deepEqual(savedCashCalls, [{ uid: 'u1', cashBalance: 1250, source: 'snaptrade' }]);
+  assert.equal(res.snapshot?.cashBalance, 1250);
+  assert.equal(res.snapshot?.stockValue, 1680);
+  assert.equal(res.snapshot?.totalValue, 2930);
+});
+
+test('SnapTrade sync with cashSynced false preserves stored cashBalance and skips saveCashBalance', async () => {
+  const savedCashCalls: Array<{ uid: string; cashBalance: number; source: string }> = [];
+  const deps = makeMockDeps({
+    getCashBalance: async () => 500,
+    getSnaptradeSettings: async () => ({
+      clientId: 'c', consumerKey: 'k', snaptradeUserId: 's', userSecret: 'sec',
+      connectedAt: '', lastSyncedAt: null,
+      accounts: [{ id: 'acc1', name: 'Main', brokerage: 'IBKR', authorizationId: 'a1' }],
+    }),
+    fetchSnaptradeSync: async () => ({
+      positions: [{ ticker: 'MSFT', shares: 4, averagePrice: 400 }],
+      cashBalance: null,
+      cashSynced: false,
+    }),
+    saveCashBalance: async (uid, cashBalance, source) => {
+      savedCashCalls.push({ uid, cashBalance, source });
+    },
+    fetchQuote: async () => ({ price: 420, regularMarketTime: new Date('2026-12-03T21:00:00Z') }),
+  });
+
+  const res = await captureUserSnapshot(deps, 'u1', '2026-12-03', 'eod');
+  assert.equal(res.status, 'captured');
+  assert.equal(res.snapshot?.snaptradeSynced, true);
+  assert.deepEqual(deps.writtenHoldings.u1, [{ ticker: 'MSFT', shares: 4, averagePrice: 400 }]);
+  assert.deepEqual(savedCashCalls, []);
+  assert.equal(res.snapshot?.cashBalance, 500);
+  assert.equal(res.snapshot?.stockValue, 1680);
+  assert.equal(res.snapshot?.totalValue, 2180);
+});

@@ -14,6 +14,8 @@ export function usePortfolio(user: User | null) {
   const [holdings, setHoldings] = useState<Holding[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [cashBalance, setCashBalanceState] = useState(0);
+  const [cashSource, setCashSource] = useState<'snaptrade' | 'manual' | null>(null);
+  const [cashSyncedAt, setCashSyncedAt] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -21,6 +23,8 @@ export function usePortfolio(user: User | null) {
       setHoldings([]);
       setTransactions([]);
       setCashBalanceState(0);
+      setCashSource(null);
+      setCashSyncedAt(null);
       return;
     }
 
@@ -43,7 +47,13 @@ export function usePortfolio(user: User | null) {
 
     const settingsUnsub = onSnapshot(
       doc(db, 'users', user.uid, 'settings', SETTINGS_DOC),
-      (snap) => setCashBalanceState(snap.data()?.cashBalance ?? 0),
+      (snap) => {
+        const data = snap.data();
+        setCashBalanceState(data?.cashBalance ?? 0);
+        const rawSource = data?.cashSource;
+        setCashSource(rawSource === 'snaptrade' || rawSource === 'manual' ? rawSource : null);
+        setCashSyncedAt(typeof data?.cashSyncedAt === 'string' ? data.cashSyncedAt : null);
+      },
       onError
     );
 
@@ -54,11 +64,15 @@ export function usePortfolio(user: User | null) {
     };
   }, [user]);
 
-  const setCashBalance = async (amount: number) => {
+  const setCashBalance = async (amount: number, source: 'snaptrade' | 'manual' = 'manual') => {
     if (!user) return;
     await setDoc(
       doc(db, 'users', user.uid, 'settings', SETTINGS_DOC),
-      { cashBalance: amount },
+      {
+        cashBalance: amount,
+        cashSource: source,
+        ...(source === 'snaptrade' ? { cashSyncedAt: new Date().toISOString() } : {}),
+      },
       { merge: true }
     );
   };
@@ -180,6 +194,8 @@ export function usePortfolio(user: User | null) {
     holdings,
     transactions,
     cashBalance,
+    cashSource,
+    cashSyncedAt,
     firestoreError,
     setCashBalance,
     bulkImportTransactions,

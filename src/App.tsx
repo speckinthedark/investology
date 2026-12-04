@@ -287,7 +287,7 @@ function KPIHeader({
 
 export default function App() {
   const { user, isReady, login, logout } = useAuth();
-  const { holdings, transactions, cashBalance, firestoreError, setCashBalance, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
+  const { holdings, transactions, cashBalance, cashSource, cashSyncedAt, firestoreError, setCashBalance, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
   const { stories, saveStory, deleteStory } = useEarningsStories(user);
   const snaptrade = useSnaptrade(user);
   const { snapshots, isLoading: isSnapshotsLoading, isCapturing: isCapturingSnapshot, captureSnapshot } = useSnapshots(user);
@@ -453,9 +453,20 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const syncFromSnaptrade = async (txs: Omit<Transaction, 'id'>[]) => {
+  const syncFromSnaptrade = async ({
+    transactions: syncedTxs,
+    cashBalance: syncedCash,
+    cashSynced,
+  }: {
+    transactions: Omit<Transaction, 'id'>[];
+    cashBalance: number | null;
+    cashSynced: boolean;
+  }) => {
     await clearAllTransactions();
-    await bulkImportTransactions(txs);
+    await bulkImportTransactions(syncedTxs);
+    if (cashSynced && syncedCash !== null) {
+      await setCashBalance(syncedCash, 'snaptrade');
+    }
   };
 
   useEffect(() => {
@@ -683,6 +694,8 @@ export default function App() {
                     credentials={snaptrade.credentials}
                     accounts={snaptrade.accounts}
                     lastSyncedAt={snaptrade.lastSyncedAt}
+                    cashSource={cashSource}
+                    cashSyncedAt={cashSyncedAt}
                     isSyncing={snaptrade.isSyncing}
                     syncError={snaptrade.syncError}
                     onRegister={snaptrade.register}
@@ -732,6 +745,7 @@ export default function App() {
         {showCashModal && (
           <CashBalanceModal
             currentBalance={cashBalance}
+            cashSource={cashSource}
             onSave={async (amount) => { await setCashBalance(amount); setShowCashModal(false); }}
             onClose={() => setShowCashModal(false)}
           />
