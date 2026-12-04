@@ -456,6 +456,79 @@ test('parseEdgarCompanyFacts extracts standalone 70-115d 10-Q quarters and exclu
   assert.equal(parsed.quarterlies[2].cashAndEquivalents, 14_000_000_000);
 });
 
+test('parseEdgarCompanyFacts preserves 52/53-week quarter-end spillovers (Apr/Jul/Oct/Jan 1-10) without bucket collision', () => {
+  const rawFacts = {
+    facts: {
+      'us-gaap': {
+        RevenueFromContractWithCustomerExcludingAssessedTax: {
+          units: {
+            USD: [
+              // AMD FY2023 Q1 ended 2023-04-01 (Apr 1 spillover -> Q1 23)
+              makeFact({
+                start: '2023-01-01',
+                end: '2023-04-01',
+                val: 5_353_000_000,
+                form: '10-Q',
+                filed: '2023-05-03',
+                fp: 'Q1',
+              }),
+              // AMD FY2023 Q2 ended 2023-07-01 (Jul 1 spillover -> Q2 23, must NOT collide with Q3!)
+              makeFact({
+                start: '2023-04-02',
+                end: '2023-07-01',
+                val: 5_359_000_000,
+                form: '10-Q',
+                filed: '2023-08-02',
+                fp: 'Q2',
+              }),
+              // AMD FY2023 Q3 ended 2023-09-30 (-> Q3 23)
+              makeFact({
+                start: '2023-07-02',
+                end: '2023-09-30',
+                val: 5_800_000_000,
+                form: '10-Q',
+                filed: '2023-11-01',
+                fp: 'Q3',
+              }),
+              // Oct 1-10 spillover -> Q3 of that year
+              makeFact({
+                start: '2024-07-01',
+                end: '2024-10-05',
+                val: 6_819_000_000,
+                form: '10-Q',
+                filed: '2024-11-02',
+                fp: 'Q3',
+              }),
+              // Jan 1-10 spillover -> Q4 of prior year
+              makeFact({
+                start: '2024-10-06',
+                end: '2025-01-04',
+                val: 7_658_000_000,
+                form: '10-Q',
+                filed: '2025-02-05',
+                fp: 'Q4',
+              }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'AMD');
+  assert.ok(parsed);
+  assert.deepEqual(
+    parsed.quarterlies.map((q) => ({ label: q.label, date: q.date, revenue: q.revenue })),
+    [
+      { label: 'Q1 23', date: '2023-04-01', revenue: 5_353_000_000 },
+      { label: 'Q2 23', date: '2023-07-01', revenue: 5_359_000_000 },
+      { label: 'Q3 23', date: '2023-09-30', revenue: 5_800_000_000 },
+      { label: 'Q3 24', date: '2024-10-05', revenue: 6_819_000_000 },
+      { label: 'Q4 24', date: '2025-01-04', revenue: 7_658_000_000 },
+    ],
+  );
+});
+
 test('parseEdgarCompanyFacts supports ifrs-full tags and non-USD EUR units for foreign 20-F ADRs', () => {
   const rawFacts = {
     facts: {

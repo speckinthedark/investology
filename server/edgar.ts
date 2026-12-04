@@ -142,9 +142,16 @@ function deriveQuarterBucket(endStr: string): { key: string; label: string } {
 
   let effectiveYear = year;
   let quarter: number;
+  // 52/53-week fiscal quarters aligned to calendar quarters occasionally spill 1-10 days into Jan/Apr/Jul/Oct
   if (month === 1 && day <= 10) {
     effectiveYear = year - 1;
     quarter = 4;
+  } else if (month === 4 && day <= 10) {
+    quarter = 1;
+  } else if (month === 7 && day <= 10) {
+    quarter = 2;
+  } else if (month === 10 && day <= 10) {
+    quarter = 3;
   } else {
     quarter = Math.ceil(month / 3);
   }
@@ -849,7 +856,8 @@ export function parseEdgarCompanyFacts(
     });
 
   // --- Standalone Quarterly Duration Metrics (70-115d only) ---
-  const quarterKeyFn = (endDate: string) => deriveQuarterBucket(endDate).key;
+  // Bucket by exact end date so distinct quarter periods can never overwrite each other
+  const quarterKeyFn = (endDate: string) => endDate;
 
   const qRevenue = extractDurationMap(
     factsRoot,
