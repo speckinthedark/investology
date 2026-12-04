@@ -379,6 +379,50 @@ test('computeReverseDCF recovers exact known revenue growth rate within 0.05% an
     makeDcfAssumptions({ waccPct: 2, terminalGrowthPct: 2.5 }),
   );
   assert.equal(invalidConfig.status, 'invalid');
+
+  // Negative effective FCF margin (netCash <= 0) -> invalid (not falsely above_max)
+  const negativeMarginDebt = makeFundamentals({
+    price: 15,
+    latestBalanceSheet: {
+      cashAndEquivalents: 0,
+      totalDebt: 5_000_000_000,
+      netCash: -5_000_000_000,
+      dilutedShares: 10_000_000_000,
+    },
+    anchors: { latestFcfMargin: -5, avgFcfMargin5Y: -5, latestSbcPctRevenue: 0 },
+  });
+  const negMarginRes = computeReverseDCF(
+    negativeMarginDebt,
+    makeDcfAssumptions({ targetFcfMarginPct: -5 }),
+  );
+  assert.equal(negMarginRes.status, 'invalid');
+  assert.equal(negMarginRes.impliedRevenueGrowthPct, null);
+  assert.match(negMarginRes.error ?? '', /enterprise value/i);
+
+  // SBC-adjusted zero/negative margin (netCash > 0) -> invalid (not below_min / above_max / arbitrary -30%)
+  const sbcWipedFundamentals = makeFundamentals({
+    price: 1,
+    anchors: { latestFcfMargin: 10, avgFcfMargin5Y: 10, latestSbcPctRevenue: 15 },
+  });
+  const sbcZeroRes = computeReverseDCF(
+    sbcWipedFundamentals,
+    makeDcfAssumptions({ targetFcfMarginPct: 10, sbcAdjust: true }),
+  );
+  assert.equal(sbcZeroRes.status, 'invalid');
+  assert.equal(sbcZeroRes.impliedRevenueGrowthPct, null);
+
+  // Positive-margin, heavily indebted company floored at $0 equity at both bounds -> still above_max
+  const positiveMarginDebtHeavy = makeFundamentals({
+    price: 10,
+    latestBalanceSheet: {
+      cashAndEquivalents: 0,
+      totalDebt: 5_000_000_000_000,
+      netCash: -5_000_000_000_000,
+      dilutedShares: 10_000_000_000,
+    },
+  });
+  const debtFlooredRes = computeReverseDCF(positiveMarginDebtHeavy, baseAssumptions);
+  assert.equal(debtFlooredRes.status, 'above_max');
 });
 
 test('computeExitMultiples computes exact 5Y EV/FCF and P/E future share prices, total return %, and annualized IRR', () => {

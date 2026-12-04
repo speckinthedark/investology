@@ -560,6 +560,19 @@ export function computeReverseDCF(
     };
   }
 
+  if (maxRes.enterpriseValue <= minRes.enterpriseValue) {
+    return {
+      ...baseMeta,
+      status: 'invalid',
+      error:
+        'Higher revenue growth does not increase enterprise value under current margin or terminal assumptions',
+      impliedRevenueGrowthPct: null,
+      impliedPriceAtMinGrowth: null,
+      impliedPriceAtMaxGrowth: null,
+      spreadVs5YCagrPct: null,
+    };
+  }
+
   const impliedPriceAtMinGrowth = minRes.impliedSharePrice;
   const impliedPriceAtMaxGrowth = maxRes.impliedSharePrice;
 
