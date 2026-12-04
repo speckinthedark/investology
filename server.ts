@@ -27,6 +27,7 @@ import {
   createProductionFundamentalsDeps,
   getOrFetchStoredFundamentals,
   normalizeFundamentalsCurrency,
+  resolveLatestBalanceSheet,
   runDailyFundamentalsRefresh,
   storedToStockDetailPeriods,
   type ProductionFundamentalsDeps,
@@ -450,22 +451,6 @@ async function startServer() {
       const anchors = computeHistoricalAnchors(normalized.annuals);
 
       const sortedAnnuals = [...normalized.annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
-      let latestCash = 0;
-      for (let i = sortedAnnuals.length - 1; i >= 0; i -= 1) {
-        const val = sortedAnnuals[i].cashAndEquivalents;
-        if (typeof val === 'number' && Number.isFinite(val)) {
-          latestCash = val;
-          break;
-        }
-      }
-      let latestDebt = 0;
-      for (let i = sortedAnnuals.length - 1; i >= 0; i -= 1) {
-        const val = sortedAnnuals[i].totalDebt;
-        if (typeof val === 'number' && Number.isFinite(val)) {
-          latestDebt = val;
-          break;
-        }
-      }
 
       const fallbackShares =
         typeof keyStats.sharesOutstanding === 'number' &&
@@ -475,6 +460,11 @@ async function startServer() {
           : marketCap != null
             ? marketCap / rawPrice
             : 0;
+
+      const latestBalanceSheet = resolveLatestBalanceSheet(
+        sortedAnnuals,
+        normalized.dilutedShares ?? fallbackShares,
+      );
 
       const payload: DeepDiveFundamentals = {
         ticker,
@@ -493,12 +483,7 @@ async function startServer() {
         changePercent,
         marketCap,
         beta,
-        latestBalanceSheet: {
-          cashAndEquivalents: latestCash,
-          totalDebt: latestDebt,
-          netCash: latestCash - latestDebt,
-          dilutedShares: normalized.dilutedShares ?? fallbackShares,
-        },
+        latestBalanceSheet,
         annuals: sortedAnnuals,
         anchors,
       };

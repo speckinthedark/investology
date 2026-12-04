@@ -6,6 +6,7 @@ import {
   createProductionFundamentalsDeps,
   getOrFetchStoredFundamentals,
   normalizeFundamentalsCurrency,
+  resolveLatestBalanceSheet,
   runDailyFundamentalsRefresh,
   storedToStockDetailPeriods,
   type FundamentalsCronDeps,
@@ -645,4 +646,52 @@ test('createProductionFundamentalsDeps(null) bounds in-memory fallback store to 
   assert.equal(await deps.getStored('T004'), null);
   assert.ok(await deps.getStored('T005'));
   assert.ok(await deps.getStored('T154'));
+});
+
+test('resolveLatestBalanceSheet reads cash and debt from the same latest balance-sheet row without leaking stale debt', () => {
+  // Company paid off debt: older FY2018 had $12B debt, latest FY2025 has $50B cash and null debt tag
+  const debtFreeAnnuals: AnnualFinancials[] = [
+    makeAnnual(2018, {
+      cashAndEquivalents: 8_000_000_000,
+      totalDebt: 12_000_000_000,
+      totalAssets: 30_000_000_000,
+    }),
+    makeAnnual(2025, {
+      cashAndEquivalents: 50_000_000_000,
+      totalDebt: null,
+      totalAssets: 120_000_000_000,
+    }),
+  ];
+
+  const debtFreeBs = resolveLatestBalanceSheet(debtFreeAnnuals, 1_000_000_000);
+  assert.deepEqual(debtFreeBs, {
+    cashAndEquivalents: 50_000_000_000,
+    totalDebt: 0,
+    netCash: 50_000_000_000,
+    dilutedShares: 1_000_000_000,
+  });
+
+  // If the newest row has no balance-sheet data at all, fall back to the latest row with balance-sheet data
+  const partialNewestAnnuals: AnnualFinancials[] = [
+    makeAnnual(2024, {
+      cashAndEquivalents: 40_000_000_000,
+      totalDebt: 10_000_000_000,
+      totalAssets: 100_000_000_000,
+      totalLiabilities: 30_000_000_000,
+    }),
+    makeAnnual(2025, {
+      cashAndEquivalents: null,
+      totalDebt: null,
+      totalAssets: null,
+      totalLiabilities: null,
+    }),
+  ];
+
+  const fallbackBs = resolveLatestBalanceSheet(partialNewestAnnuals, 500_000_000);
+  assert.deepEqual(fallbackBs, {
+    cashAndEquivalents: 40_000_000_000,
+    totalDebt: 10_000_000_000,
+    netCash: 30_000_000_000,
+    dilutedShares: 500_000_000,
+  });
 });

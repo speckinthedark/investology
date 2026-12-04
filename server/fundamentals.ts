@@ -190,6 +190,45 @@ function computeLatestPctOfRevenue(
   return null;
 }
 
+export function resolveLatestBalanceSheet(
+  annuals: AnnualFinancials[],
+  dilutedShares: number,
+): {
+  cashAndEquivalents: number;
+  totalDebt: number;
+  netCash: number;
+  dilutedShares: number;
+} {
+  const sorted = [...annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
+  let latestBsRow: AnnualFinancials | null = null;
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    const row = sorted[i];
+    if (
+      isFiniteNumber(row.cashAndEquivalents) ||
+      isFiniteNumber(row.totalDebt) ||
+      isFiniteNumber(row.totalAssets) ||
+      isFiniteNumber(row.totalLiabilities)
+    ) {
+      latestBsRow = row;
+      break;
+    }
+  }
+
+  const cashAndEquivalents =
+    latestBsRow && isFiniteNumber(latestBsRow.cashAndEquivalents)
+      ? latestBsRow.cashAndEquivalents
+      : 0;
+  const totalDebt =
+    latestBsRow && isFiniteNumber(latestBsRow.totalDebt) ? latestBsRow.totalDebt : 0;
+
+  return {
+    cashAndEquivalents,
+    totalDebt,
+    netCash: cashAndEquivalents - totalDebt,
+    dilutedShares: isFiniteNumber(dilutedShares) && dilutedShares >= 0 ? dilutedShares : 0,
+  };
+}
+
 export function computeHistoricalAnchors(annuals: AnnualFinancials[]): HistoricalAnchors {
   const sorted = [...annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
   const last5 = sorted.slice(-5);
