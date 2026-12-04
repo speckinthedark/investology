@@ -1,122 +1,288 @@
-import { useEffect, useState } from 'react';
-import { Holding, EarningsStory, SaveStoryInput } from '../../types';
-import TickerLogo from '../shared/TickerLogo';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import type {
+  EarningsCalendarEntry,
+  EarningsScorecard,
+  EarningsStory,
+  EarningsThesis,
+  Holding,
+  SaveScorecardInput,
+  SaveStoryInput,
+} from '../../types';
+import { fetchEarningsCalendar } from '../../services/stockService';
+import EarningsCalendarView from '../earnings-prep/EarningsCalendarView';
 import TickerStoriesView from '../earnings-prep/TickerStoriesView';
 
-interface Props {
+export interface EarningsPrepTabProps {
   holdings: Holding[];
   stories: EarningsStory[];
+  theses: Record<string, EarningsThesis>;
+  scorecards: EarningsScorecard[];
   onSaveStory: (story: SaveStoryInput) => Promise<void>;
   onDeleteStory: (id: string) => Promise<void>;
+  onSaveThesis: (ticker: string, thesis: string) => Promise<void>;
+  onSaveScorecard: (input: SaveScorecardInput) => Promise<void>;
+  onDeleteScorecard: (id: string) => Promise<void>;
   initialTicker?: string | null;
   onTickerChange?: (ticker: string | null) => void;
+  onResearchTicker?: (ticker: string) => void;
+  onDeepDiveTicker?: (ticker: string) => void;
 }
+
+const CALENDAR_BATCH_LIMIT = 50;
 
 function normalizeTicker(ticker?: string | null): string | null {
   const normalized = ticker?.trim().toUpperCase();
   return normalized ? normalized : null;
 }
 
-function TickerCard({ ticker, count, dimmed, onClick }: { ticker: string; count: number; dimmed: boolean; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`flex flex-col items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-xl p-4 hover:border-zinc-700 transition-colors text-center ${dimmed ? 'opacity-50 hover:opacity-75' : ''}`}
-    >
-      <TickerLogo ticker={ticker} size="md" />
-      <div className="font-bold text-white text-sm">{ticker}</div>
-      <div className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
-        {count === 0 ? 'No stories yet' : `${count} ${count === 1 ? 'story' : 'stories'}`}
-      </div>
-    </button>
+async function fetchCalendarBatched(
+  tickers: string[],
+): Promise<Record<string, EarningsCalendarEntry>> {
+  const unique = Array.from(
+    new Set(tickers.map((t) => normalizeTicker(t)).filter((t): t is string => t !== null)),
   );
+  if (unique.length === 0) return {};
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += CALENDAR_BATCH_LIMIT) {
+    chunks.push(unique.slice(i, i + CALENDAR_BATCH_LIMIT));
+  }
+
+  const results = await Promise.all(chunks.map((chunk) => fetchEarningsCalendar(chunk)));
+  const merged: Record<string, EarningsCalendarEntry> = {};
+  for (const entries of results) {
+    for (const [key, entry] of Object.entries(entries)) {
+      const norm = normalizeTicker(entry?.ticker || key);
+      if (norm && entry) {
+        merged[norm] = { ...entry, ticker: norm };
+      }
+    }
+  }
+  return merged;
 }
 
 export default function EarningsPrepTab({
   holdings,
   stories,
+  theses,
+  scorecards,
   onSaveStory,
   onDeleteStory,
+  onSaveThesis,
+  onSaveScorecard,
+  onDeleteScorecard,
   initialTicker,
   onTickerChange,
-}: Props) {
-  const [selectedTicker, setSelectedTicker] = useState<string | null>(() => normalizeTicker(initialTicker));
+  onResearchTicker,
+  onDeepDiveTicker,
+}: EarningsPrepTabProps) {
+  const [selectedTicker, setSelectedTicker] = useState<string | null>(() =>
+    normalizeTicker(initialTicker),
+  );
+  const [calendarEntries, setCalendarEntries] = useState<Record<string, EarningsCalendarEntry>>({});
+  const [isLoadingCalendar, setIsLoadingCalendar] = useState<boolean>(false);
+  const [isLoadingSelectedCalendar, setIsLoadingSelectedCalendar] = useState<boolean>(false);
+
+  const mountedRef = useRef(true);
+  const batchRequestIdRef = useRef(0);
+  const singleRequestIdRef = useRef(0);
+  const calendarEntriesRef = useRef(calendarEntries);
+  calendarEntriesRef.current = calendarEntries;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedTicker(normalizeTicker(initialTicker));
   }, [initialTicker]);
 
-  const handleSelectTicker = (ticker: string) => {
-    const normalized = normalizeTicker(ticker);
-    setSelectedTicker(normalized);
-    onTickerChange?.(normalized);
-  };
+  // Stable sorted ticker key across holdings + archived stories/theses/scorecards
+  const baseTickersKey = useMemo(() => {
+    const set = new Set<string>();
+    for (const h of holdings) {
+      const norm = normalizeTicker(h.ticker);
+      if (norm) set.add(norm);
+    }
+    for (const s of stories) {
+      const norm = normalizeTicker(s.ticker);
+      if (norm) set.add(norm);
+    }
+    for (const [key, thesis] of Object.entries(theses)) {
+      if (thesis?.thesis?.trim()) {
+        const norm = normalizeTicker(thesis.ticker || key);
+        if (norm) set.add(norm);
+      }
+    }
+    for (const sc of scorecards) {
+      const norm = normalizeTicker(sc.ticker);
+      if (norm) set.add(norm);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b)).join(',');
+  }, [holdings, stories, theses, scorecards]);
 
-  const handleBack = () => {
+  const loadBatchCalendar = useCallback(
+    async (tickers: string[], opts?: { forceAll?: boolean; notifyOnError?: boolean }) => {
+      const targets = opts?.forceAll
+        ? tickers
+        : tickers.filter((t) => !calendarEntriesRef.current[t]);
+
+      if (targets.length === 0) {
+        return;
+      }
+
+      const reqId = ++batchRequestIdRef.current;
+      setIsLoadingCalendar(true);
+      try {
+        const fetched = await fetchCalendarBatched(targets);
+        if (!mountedRef.current || reqId !== batchRequestIdRef.current) return;
+        if (Object.keys(fetched).length > 0) {
+          setCalendarEntries((prev) => ({ ...prev, ...fetched }));
+        }
+      } catch (err) {
+        if (!mountedRef.current || reqId !== batchRequestIdRef.current) return;
+        console.warn('Failed to fetch earnings calendar:', err);
+        if (opts?.notifyOnError) {
+          toast.error('Failed to refresh earnings calendar');
+        }
+      } finally {
+        if (mountedRef.current && reqId === batchRequestIdRef.current) {
+          setIsLoadingCalendar(false);
+        }
+      }
+    },
+    [],
+  );
+
+  // Fetch calendar for portfolio + archived tickers when the stable ticker list changes
+  useEffect(() => {
+    if (!baseTickersKey) {
+      setIsLoadingCalendar(false);
+      return;
+    }
+    const tickers = baseTickersKey.split(',').filter(Boolean);
+    void loadBatchCalendar(tickers, { forceAll: false, notifyOnError: false });
+  }, [baseTickersKey, loadBatchCalendar]);
+
+  // On-demand fetch for an unheld watchlist ticker opened directly
+  useEffect(() => {
+    if (!selectedTicker) {
+      setIsLoadingSelectedCalendar(false);
+      return;
+    }
+    if (calendarEntriesRef.current[selectedTicker]) {
+      setIsLoadingSelectedCalendar(false);
+      return;
+    }
+
+    const reqId = ++singleRequestIdRef.current;
+    setIsLoadingSelectedCalendar(true);
+
+    fetchEarningsCalendar([selectedTicker])
+      .then((fetched) => {
+        if (!mountedRef.current || reqId !== singleRequestIdRef.current) return;
+        const normalized: Record<string, EarningsCalendarEntry> = {};
+        for (const [key, entry] of Object.entries(fetched)) {
+          const norm = normalizeTicker(entry?.ticker || key);
+          if (norm && entry) {
+            normalized[norm] = { ...entry, ticker: norm };
+          }
+        }
+        if (Object.keys(normalized).length > 0) {
+          setCalendarEntries((prev) => ({ ...prev, ...normalized }));
+        }
+      })
+      .catch((err) => {
+        if (!mountedRef.current || reqId !== singleRequestIdRef.current) return;
+        console.warn(`Failed to fetch earnings calendar for ${selectedTicker}:`, err);
+      })
+      .finally(() => {
+        if (mountedRef.current && reqId === singleRequestIdRef.current) {
+          setIsLoadingSelectedCalendar(false);
+        }
+      });
+  }, [selectedTicker]);
+
+  const handleRefreshCalendar = useCallback(() => {
+    const baseTickers = baseTickersKey ? baseTickersKey.split(',').filter(Boolean) : [];
+    const targets = selectedTicker
+      ? Array.from(new Set([...baseTickers, selectedTicker]))
+      : baseTickers;
+    if (targets.length === 0) return;
+    void loadBatchCalendar(targets, { forceAll: true, notifyOnError: true });
+  }, [baseTickersKey, selectedTicker, loadBatchCalendar]);
+
+  const handleSelectTicker = useCallback(
+    (ticker: string) => {
+      const normalized = normalizeTicker(ticker);
+      setSelectedTicker(normalized);
+      onTickerChange?.(normalized);
+    },
+    [onTickerChange],
+  );
+
+  const handleBack = useCallback(() => {
     setSelectedTicker(null);
     onTickerChange?.(null);
-  };
+  }, [onTickerChange]);
 
-  const holdingTickers = new Set(holdings.map((h) => h.ticker));
-  const archivedTickers = [...new Set(stories.map((s) => s.ticker))].filter((t) => !holdingTickers.has(t));
+  const selectedStories = useMemo(() => {
+    if (!selectedTicker) return [];
+    return stories.filter((s) => normalizeTicker(s.ticker) === selectedTicker);
+  }, [stories, selectedTicker]);
+
+  const selectedScorecards = useMemo(() => {
+    if (!selectedTicker) return [];
+    return scorecards.filter((sc) => normalizeTicker(sc.ticker) === selectedTicker);
+  }, [scorecards, selectedTicker]);
+
+  const selectedThesis = useMemo(() => {
+    if (!selectedTicker) return undefined;
+    if (theses[selectedTicker]) return theses[selectedTicker];
+    for (const [key, value] of Object.entries(theses)) {
+      if (normalizeTicker(value?.ticker || key) === selectedTicker) {
+        return value;
+      }
+    }
+    return undefined;
+  }, [theses, selectedTicker]);
 
   if (selectedTicker) {
     return (
       <TickerStoriesView
         key={selectedTicker}
         ticker={selectedTicker}
-        stories={stories.filter((s) => s.ticker === selectedTicker)}
-        canAddStory={holdingTickers.has(selectedTicker)}
-        onSave={onSaveStory}
-        onDelete={onDeleteStory}
+        stories={selectedStories}
+        thesis={selectedThesis}
+        scorecards={selectedScorecards}
+        calendarEntry={calendarEntries[selectedTicker]}
+        isLoadingCalendar={isLoadingSelectedCalendar || (isLoadingCalendar && !calendarEntries[selectedTicker])}
+        onSaveStory={onSaveStory}
+        onDeleteStory={onDeleteStory}
+        onSaveThesis={onSaveThesis}
+        onSaveScorecard={onSaveScorecard}
+        onDeleteScorecard={onDeleteScorecard}
         onBack={handleBack}
+        onResearchTicker={onResearchTicker}
+        onDeepDiveTicker={onDeepDiveTicker}
       />
     );
   }
 
-  if (holdings.length === 0 && archivedTickers.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center text-center gap-2 py-16">
-        <div className="text-zinc-400 font-bold">No holdings yet</div>
-        <p className="text-sm text-zinc-600 max-w-sm">
-          Add holdings via Connections or a manual import to start prepping earnings stories for your portfolio.
-        </p>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-8">
-      {holdings.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-          {holdings.map((h) => (
-            <TickerCard
-              key={h.ticker}
-              ticker={h.ticker}
-              count={stories.filter((s) => s.ticker === h.ticker).length}
-              dimmed={false}
-              onClick={() => handleSelectTicker(h.ticker)}
-            />
-          ))}
-        </div>
-      )}
-
-      {archivedTickers.length > 0 && (
-        <div className="flex flex-col gap-3">
-          <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500">Archived</div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-            {archivedTickers.map((ticker) => (
-              <TickerCard
-                key={ticker}
-                ticker={ticker}
-                count={stories.filter((s) => s.ticker === ticker).length}
-                dimmed
-                onClick={() => handleSelectTicker(ticker)}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
+    <EarningsCalendarView
+      holdings={holdings}
+      stories={stories}
+      theses={theses}
+      scorecards={scorecards}
+      calendarEntries={calendarEntries}
+      isLoadingCalendar={isLoadingCalendar}
+      onSelectTicker={handleSelectTicker}
+      onRefreshCalendar={handleRefreshCalendar}
+    />
   );
 }
