@@ -10,6 +10,8 @@ export const VALID_TABS: readonly Tab[] = [
   'earnings-prep',
 ] as const;
 
+const TICKER_TABS = new Set<Tab>(['research', 'earnings-prep']);
+
 export type UrlState = {
   tab: Tab;
   ticker: string | null;
@@ -20,14 +22,14 @@ function isValidTab(value: string | null): value is Tab {
 }
 
 /**
- * Parses URL search parameters into a validated tab and optional research ticker.
+ * Parses URL search parameters into a validated tab and optional ticker.
  */
 export function parseUrlState(search: string): UrlState {
   const params = new URLSearchParams(search);
   const rawTab = params.get('tab');
   const tab: Tab = isValidTab(rawTab) ? rawTab : 'overview';
 
-  if (tab !== 'research') {
+  if (!TICKER_TABS.has(tab)) {
     return { tab, ticker: null };
   }
 
@@ -39,7 +41,7 @@ export function parseUrlState(search: string): UrlState {
 }
 
 /**
- * Serializes active tab and research ticker into a URL search string.
+ * Serializes active tab and optional ticker into a URL search string.
  */
 export function buildUrlSearch(tab: Tab, ticker: string | null): string {
   if (tab === 'overview') {
@@ -49,7 +51,7 @@ export function buildUrlSearch(tab: Tab, ticker: string | null): string {
   const params = new URLSearchParams();
   params.set('tab', tab);
 
-  if (tab === 'research') {
+  if (TICKER_TABS.has(tab)) {
     const normalized = ticker?.trim().toUpperCase();
     if (normalized) {
       params.set('ticker', normalized);
