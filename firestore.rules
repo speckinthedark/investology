@@ -121,6 +121,7 @@ service cloud.firestore {
              data.storyScores is list &&
              data.overallGrade is string &&
              data.verdict is string &&
+             data.verdict in ['buy-more', 'hold', 'trim', 'sell'] &&
              data.updatedAt is string;
     }
 

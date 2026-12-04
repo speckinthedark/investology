@@ -73,6 +73,8 @@ test('getGradeTone, getGradeBadgeClass, and getVerdictMeta return consistent the
   assert.equal(getVerdictMeta('hold').label, 'Hold');
   assert.equal(getVerdictMeta('trim').label, 'Trim');
   assert.equal(getVerdictMeta('sell').label, 'Sell');
+  assert.equal(getVerdictMeta('unexpected' as any).verdict, 'hold');
+  assert.equal(getVerdictMeta('toString' as any).verdict, 'hold');
   assert.ok(getVerdictMeta('buy-more').badgeClass.includes('emerald'));
   assert.ok(getVerdictMeta('sell').badgeClass.includes('rose'));
 });

@@ -820,7 +820,7 @@ export default function ScorecardPanel({
                     ? 'Manual override active'
                     : `Auto-averaged from ${storyScores.length.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} ${storyScores.length === 1 ? 'story' : 'stories'}`}
               </div>
-              <div className="text-xs text-zinc-500 mt-0.5">
+              <div className="text-xs text-zinc-500 mt-0.5 tabular-nums">
                 {formatQuarterLabel(selectedQuarter)} · {normalizedTicker}
               </div>
             </div>

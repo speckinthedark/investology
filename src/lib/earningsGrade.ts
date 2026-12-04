@@ -119,9 +119,36 @@ export function getGradeBadgeClass(grade: LetterGrade): string {
   return GRADE_TONE_BADGE_CLASSES[getGradeTone(grade)];
 }
 
-/** Returns display label and dark-theme Tailwind classes for an EarningsVerdict. */
+const VALID_TICKER_RE = /^[A-Z0-9.\-^=/]{1,20}$/;
+const HAS_ALNUM_RE = /[A-Z0-9]/;
+
+/**
+ * Normalizes and validates a ticker symbol, returning `null` for non-strings or malformed tokens.
+ * Trims whitespace, strips a single leading `$`, uppercases, rejects `.`/`..` and non-alphanumeric-only
+ * tokens, and enforces `/^[A-Z0-9.\-^=/]{1,20}$/`.
+ */
+export function normalizeValidTicker(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  const withoutDollar = trimmed.startsWith('$') ? trimmed.slice(1) : trimmed;
+  const upper = withoutDollar.toUpperCase();
+  if (!upper || upper === '.' || upper === '..') {
+    return null;
+  }
+  if (!VALID_TICKER_RE.test(upper) || !HAS_ALNUM_RE.test(upper)) {
+    return null;
+  }
+  return upper;
+}
+
+/** Returns display label and dark-theme Tailwind classes for an EarningsVerdict, with a safe runtime fallback. */
 export function getVerdictMeta(verdict: EarningsVerdict): VerdictMeta {
-  return VERDICT_META_MAP[verdict];
+  if (Object.prototype.hasOwnProperty.call(VERDICT_META_MAP, verdict)) {
+    return VERDICT_META_MAP[verdict];
+  }
+  return VERDICT_META_MAP.hold;
 }
 
 /** Formats a Date into a canonical quarter key such as "2026-Q1". */

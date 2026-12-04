@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
   ArrowRight,
   Bookmark,
@@ -29,6 +30,7 @@ import {
   getGradeBadgeClass,
   getGradeTone,
   getVerdictMeta,
+  normalizeValidTicker,
   type CountdownTone,
   type GradeTone,
 } from '../../lib/earningsGrade';
@@ -802,10 +804,14 @@ export default function EarningsCalendarView({
 
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const normalized = normalizeTicker(searchInput);
-    if (!normalized) return;
+    if (!searchInput.trim()) return;
+    const validTicker = normalizeValidTicker(searchInput);
+    if (!validTicker) {
+      toast.error('Enter a valid ticker symbol (e.g., META, NVDA, BRK.B)');
+      return;
+    }
     setSearchInput('');
-    onSelectTicker(normalized);
+    onSelectTicker(validTicker);
   };
 
   const handlePrevMonth = () => {

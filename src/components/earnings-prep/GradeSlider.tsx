@@ -125,6 +125,7 @@ export default function GradeSlider({
             'w-full appearance-none rounded-full transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950',
             compact ? 'h-1.5' : 'h-2',
             disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer',
+            '[&::-moz-range-track]:bg-transparent',
             '[&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-zinc-950 [&::-webkit-slider-thumb]:ring-4 [&::-webkit-slider-thumb]:shadow-sm [&::-webkit-slider-thumb]:transition-transform',
             compact
               ? '[&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5'

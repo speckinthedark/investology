@@ -847,8 +847,8 @@ export default function TickerStoriesView({
         </div>
       )}
 
-      {/* Sub-Tab 2: Post-Earnings Scorecard */}
-      {activeTab === 'scorecard' && (
+      {/* Sub-Tab 2: Post-Earnings Scorecard (kept mounted so unsaved edits survive sub-tab switches) */}
+      <div className={activeTab === 'scorecard' ? undefined : 'hidden'}>
         <ScorecardPanel
           ticker={normalizedTicker}
           stories={stories}
@@ -860,7 +860,7 @@ export default function TickerStoriesView({
           onDeleteScorecard={onDeleteScorecard}
           onSwitchToPrep={() => setActiveTab('prep')}
         />
-      )}
+      </div>
 
       {/* Sub-Tab 3: History */}
       {activeTab === 'history' && (
@@ -878,7 +878,7 @@ export default function TickerStoriesView({
               <button
                 type="button"
                 onClick={() => setActiveTab('scorecard')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-black transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-black tabular-nums transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Grade {formatQuarterLabel(selectedQuarter)}

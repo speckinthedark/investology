@@ -50,7 +50,7 @@ import {
   verifyCronSecret,
 } from './server/cronAuth.js';
 import { syncSnaptradeAccounts } from './server/snaptrade.js';
-import { fetchEarningsCalendar } from './server/earningsCalendar.js';
+import { fetchEarningsCalendar, normalizeValidTicker } from './server/earningsCalendar.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -830,8 +830,7 @@ Write 2-3 sentences of professional analysis covering diversification, strengths
     const uniqueTickers: string[] = [];
     const seen = new Set<string>();
     for (const item of rawTickers) {
-      if (typeof item !== 'string') continue;
-      const normalized = item.trim().toUpperCase();
+      const normalized = normalizeValidTicker(item);
       if (!normalized || seen.has(normalized)) continue;
       seen.add(normalized);
       uniqueTickers.push(normalized);

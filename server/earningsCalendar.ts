@@ -1,5 +1,8 @@
 import YahooFinance from 'yahoo-finance2';
 import type { EarningsCalendarEntry, QuarterlySurprise } from '../src/types.ts';
+import { normalizeValidTicker } from '../src/lib/earningsGrade.ts';
+
+export { normalizeValidTicker };
 
 export type FetchSummaryFn = (ticker: string) => Promise<unknown>;
 
@@ -267,8 +270,7 @@ export async function fetchEarningsCalendar(
   const uniqueTickers: string[] = [];
   const seen = new Set<string>();
   for (const rawTicker of tickers) {
-    if (typeof rawTicker !== 'string') continue;
-    const normalized = normalizeTicker(rawTicker);
+    const normalized = normalizeValidTicker(rawTicker);
     if (!normalized || seen.has(normalized)) continue;
     seen.add(normalized);
     uniqueTickers.push(normalized);

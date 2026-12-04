@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fetchEarningsCalendar as fetchServerEarningsCalendar,
+  normalizeValidTicker,
   parseYahooEarningsSummary,
 } from '../server/earningsCalendar.ts';
 import { fetchEarningsCalendar as fetchClientEarningsCalendar } from '../src/services/stockService.ts';
@@ -221,6 +222,79 @@ test('fetchEarningsCalendar deduplicates tickers, caps concurrency, caches for T
     concurrency: 2,
   });
   assert.deepEqual(calledSymbols, ['AAPL']);
+});
+
+test('normalizeValidTicker and fetchEarningsCalendar reject invalid tokens and allow valid symbols', async () => {
+  assert.equal(normalizeValidTicker('$meta'), 'META');
+  assert.equal(normalizeValidTicker(' $NvDa '), 'NVDA');
+  assert.equal(normalizeValidTicker('BRK/B'), 'BRK/B');
+  assert.equal(normalizeValidTicker('brk.b'), 'BRK.B');
+  assert.equal(normalizeValidTicker('^gspc'), '^GSPC');
+  assert.equal(normalizeValidTicker('BTC-USD'), 'BTC-USD');
+  assert.equal(normalizeValidTicker('EURUSD=X'), 'EURUSD=X');
+  assert.equal(normalizeValidTicker('ABCDEFGHIJKLMNOPQRST'), 'ABCDEFGHIJKLMNOPQRST');
+
+  const invalidInputs: unknown[] = [
+    '',
+    '   ',
+    '$',
+    '$$META',
+    '$ META',
+    '.',
+    '..',
+    '...',
+    './.',
+    '///',
+    '---',
+    'AAPL?foo=1',
+    'AAPL, MSFT',
+    'ABCDEFGHIJKLMNOPQRSTU', // 21 chars
+    null,
+    undefined,
+    42,
+    {},
+  ];
+
+  for (const invalid of invalidInputs) {
+    assert.equal(
+      normalizeValidTicker(invalid),
+      null,
+      `expected normalizeValidTicker(${JSON.stringify(invalid)}) to be null`,
+    );
+  }
+
+  const calledSymbols: string[] = [];
+  const mockFetchSummary = async (symbol: string) => {
+    calledSymbols.push(symbol);
+    return {
+      price: { shortName: `${symbol} Name`, currency: 'USD' },
+      calendarEvents: { earnings: { earningsDate: ['2026-05-15'] } },
+    };
+  };
+
+  const result = await fetchServerEarningsCalendar(
+    [
+      '..',
+      '.',
+      '///',
+      'AAPL?foo=1',
+      'AAPL, MSFT',
+      'ABCDEFGHIJKLMNOPQRSTU',
+      '$meta',
+      'BRK/B',
+      'BRK.B',
+      '^GSPC',
+      'META', // duplicate of $meta after normalization
+    ],
+    { fetchSummary: mockFetchSummary, nowMs: 1_000 },
+  );
+
+  assert.deepEqual(calledSymbols.sort(), ['BRK-B', 'BRK.B', 'META', '^GSPC'].sort());
+  assert.deepEqual(Object.keys(result).sort(), ['BRK.B', 'BRK/B', 'META', '^GSPC'].sort());
+  assert.equal(result['META'].earningsDate, '2026-05-15');
+  assert.equal(result['BRK/B'].ticker, 'BRK/B');
+  assert.equal(result['BRK.B'].ticker, 'BRK.B');
+  assert.equal(result['^GSPC'].ticker, '^GSPC');
 });
 
 test('fetchEarningsCalendar deduplicates concurrent in-flight requests for the same ticker', async () => {
