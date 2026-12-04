@@ -723,6 +723,24 @@ export function pickPreferredPeriods(
   return primary;
 }
 
+export function filterYahooFtsByCurrency<T extends { currencyCode?: unknown }>(
+  rows: T[],
+  targetCurrency: string,
+  requireExplicitCurrency = false,
+): T[] {
+  const target = targetCurrency.trim().toUpperCase();
+  if (!target) return rows;
+
+  return rows.filter((row) => {
+    const rawCode =
+      typeof row?.currencyCode === 'string' ? row.currencyCode.trim().toUpperCase() : '';
+    if (!rawCode) {
+      return !requireExplicitCurrency;
+    }
+    return rawCode === target;
+  });
+}
+
 function parseQuarterIndex(label: string): number | null {
   const match = /^Q([1-4])\s+(\d{2}|\d{4})$/i.exec(label.trim());
   if (!match) return null;

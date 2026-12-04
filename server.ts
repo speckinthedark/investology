@@ -26,6 +26,7 @@ import { getAdminServices, type AdminServices } from './server/firebaseAdmin.js'
 import {
   computeHistoricalAnchors,
   createProductionFundamentalsDeps,
+  filterYahooFtsByCurrency,
   getOrFetchStoredFundamentals,
   normalizeFundamentalsCurrency,
   pickPreferredPeriods,
@@ -217,13 +218,11 @@ async function startServer() {
           if (normalized.annuals.length > 0) {
             anchors = computeHistoricalAnchors(normalized.annuals);
           }
-          if (!normalized.currencyMismatch) {
-            storedPeriods = storedToStockDetailPeriods({
-              ...storedFundamentals,
-              annuals: normalized.annuals,
-              quarterlies: normalized.quarterlies,
-            });
-          }
+          storedPeriods = storedToStockDetailPeriods({
+            ...storedFundamentals,
+            annuals: normalized.annuals,
+            quarterlies: normalized.quarterlies,
+          });
         } else {
           storedPeriods = storedToStockDetailPeriods(storedFundamentals);
           if (storedFundamentals.annuals.length > 0) {
@@ -231,6 +230,15 @@ async function startServer() {
           }
         }
       }
+
+      const activeStatementCurrency = currencyMismatch ? reportedCurrency : quoteCurrency;
+      const requireExplicitYahooCurrency = reportedCurrency !== quoteCurrency;
+      const safeAnnualFTS = storedFundamentals
+        ? filterYahooFtsByCurrency(annualFTS, activeStatementCurrency, requireExplicitYahooCurrency)
+        : annualFTS;
+      const safeQuarterlyFTS = storedFundamentals
+        ? filterYahooFtsByCurrency(quarterlyFTS, activeStatementCurrency, requireExplicitYahooCurrency)
+        : quarterlyFTS;
 
       const pickPeriods = (
         primary: FinancialPeriod[] | undefined,
@@ -310,41 +318,41 @@ async function startServer() {
         anchors,
 
         // Annual — Income
-        annualRevenue:            pickPeriods(storedPeriods?.annualRevenue, buildFTSPeriods(annualFTS, 'totalRevenue', 'annual')),
-        annualGrossProfit:        pickPreferredPeriods(storedPeriods?.annualGrossProfit, buildFTSPeriods(annualFTS, 'grossProfit',  'annual')),
-        annualOperatingIncome:    pickPreferredPeriods(storedPeriods?.annualOperatingIncome, buildFTSPeriods(annualFTS, 'operatingIncome', 'annual')),
-        annualNetIncome:          pickPeriods(storedPeriods?.annualNetIncome, buildFTSPeriods(annualFTS, 'netIncome',    'annual')),
+        annualRevenue:            pickPeriods(storedPeriods?.annualRevenue, buildFTSPeriods(safeAnnualFTS, 'totalRevenue', 'annual')),
+        annualGrossProfit:        pickPreferredPeriods(storedPeriods?.annualGrossProfit, buildFTSPeriods(safeAnnualFTS, 'grossProfit',  'annual')),
+        annualOperatingIncome:    pickPreferredPeriods(storedPeriods?.annualOperatingIncome, buildFTSPeriods(safeAnnualFTS, 'operatingIncome', 'annual')),
+        annualNetIncome:          pickPeriods(storedPeriods?.annualNetIncome, buildFTSPeriods(safeAnnualFTS, 'netIncome',    'annual')),
         // Annual — Per-Share & Dilution
-        annualEps:                    pickPreferredPeriods(storedPeriods?.annualEps, buildFirstAvailableFTSPeriods(annualFTS, ['dilutedEPS', 'basicEPS'], 'annual')),
-        annualDilutedShares:          pickPreferredPeriods(storedPeriods?.annualDilutedShares, buildFirstAvailableFTSPeriods(annualFTS, ['dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber'], 'annual')),
-        annualStockBasedCompensation: pickPreferredPeriods(storedPeriods?.annualStockBasedCompensation, buildFTSPeriods(annualFTS, 'stockBasedCompensation', 'annual')),
+        annualEps:                    pickPreferredPeriods(storedPeriods?.annualEps, buildFirstAvailableFTSPeriods(safeAnnualFTS, ['dilutedEPS', 'basicEPS'], 'annual')),
+        annualDilutedShares:          pickPreferredPeriods(storedPeriods?.annualDilutedShares, buildFirstAvailableFTSPeriods(safeAnnualFTS, ['dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber'], 'annual')),
+        annualStockBasedCompensation: pickPreferredPeriods(storedPeriods?.annualStockBasedCompensation, buildFTSPeriods(safeAnnualFTS, 'stockBasedCompensation', 'annual')),
         // Annual — Balance Sheet
-        annualTotalAssets:        pickPeriods(storedPeriods?.annualTotalAssets, buildFTSPeriods(annualFTS, 'totalAssets',                         'annual')),
-        annualTotalLiabilities:   pickPeriods(storedPeriods?.annualTotalLiabilities, buildFTSPeriods(annualFTS, 'totalLiabilitiesNetMinorityInterest', 'annual')),
-        annualNetCash:            pickPeriods(storedPeriods?.annualNetCash, buildNetCashPeriods(annualFTS, 'annual')),
+        annualTotalAssets:        pickPeriods(storedPeriods?.annualTotalAssets, buildFTSPeriods(safeAnnualFTS, 'totalAssets',                         'annual')),
+        annualTotalLiabilities:   pickPeriods(storedPeriods?.annualTotalLiabilities, buildFTSPeriods(safeAnnualFTS, 'totalLiabilitiesNetMinorityInterest', 'annual')),
+        annualNetCash:            pickPeriods(storedPeriods?.annualNetCash, buildNetCashPeriods(safeAnnualFTS, 'annual')),
         // Annual — Cash Flow
-        annualOperatingCashFlow:  pickPeriods(storedPeriods?.annualOperatingCashFlow, buildFTSPeriods(annualFTS, 'operatingCashFlow',  'annual')),
-        annualInvestingCashFlow:  pickPeriods(storedPeriods?.annualInvestingCashFlow, buildFTSPeriods(annualFTS, 'investingCashFlow',  'annual')),
-        annualFinancingCashFlow:  pickPeriods(storedPeriods?.annualFinancingCashFlow, buildFTSPeriods(annualFTS, 'financingCashFlow',  'annual')),
-        annualFreeCashFlow:       pickPeriods(storedPeriods?.annualFreeCashFlow, buildFTSPeriods(annualFTS, 'freeCashFlow',       'annual')),
+        annualOperatingCashFlow:  pickPeriods(storedPeriods?.annualOperatingCashFlow, buildFTSPeriods(safeAnnualFTS, 'operatingCashFlow',  'annual')),
+        annualInvestingCashFlow:  pickPeriods(storedPeriods?.annualInvestingCashFlow, buildFTSPeriods(safeAnnualFTS, 'investingCashFlow',  'annual')),
+        annualFinancingCashFlow:  pickPeriods(storedPeriods?.annualFinancingCashFlow, buildFTSPeriods(safeAnnualFTS, 'financingCashFlow',  'annual')),
+        annualFreeCashFlow:       pickPeriods(storedPeriods?.annualFreeCashFlow, buildFTSPeriods(safeAnnualFTS, 'freeCashFlow',       'annual')),
         // Quarterly — Income
-        quarterlyRevenue:           pickPeriods(storedPeriods?.quarterlyRevenue, buildFTSPeriods(quarterlyFTS, 'totalRevenue', 'quarterly')),
-        quarterlyGrossProfit:       pickPreferredPeriods(storedPeriods?.quarterlyGrossProfit, buildFTSPeriods(quarterlyFTS, 'grossProfit',  'quarterly')),
-        quarterlyOperatingIncome:   pickPreferredPeriods(storedPeriods?.quarterlyOperatingIncome, buildFTSPeriods(quarterlyFTS, 'operatingIncome', 'quarterly')),
-        quarterlyNetIncome:         pickPeriods(storedPeriods?.quarterlyNetIncome, buildFTSPeriods(quarterlyFTS, 'netIncome',    'quarterly')),
+        quarterlyRevenue:           pickPeriods(storedPeriods?.quarterlyRevenue, buildFTSPeriods(safeQuarterlyFTS, 'totalRevenue', 'quarterly')),
+        quarterlyGrossProfit:       pickPreferredPeriods(storedPeriods?.quarterlyGrossProfit, buildFTSPeriods(safeQuarterlyFTS, 'grossProfit',  'quarterly')),
+        quarterlyOperatingIncome:   pickPreferredPeriods(storedPeriods?.quarterlyOperatingIncome, buildFTSPeriods(safeQuarterlyFTS, 'operatingIncome', 'quarterly')),
+        quarterlyNetIncome:         pickPeriods(storedPeriods?.quarterlyNetIncome, buildFTSPeriods(safeQuarterlyFTS, 'netIncome',    'quarterly')),
         // Quarterly — Per-Share & Dilution
-        quarterlyEps:                    pickPreferredPeriods(storedPeriods?.quarterlyEps, buildFirstAvailableFTSPeriods(quarterlyFTS, ['dilutedEPS', 'basicEPS'], 'quarterly')),
-        quarterlyDilutedShares:          pickPreferredPeriods(storedPeriods?.quarterlyDilutedShares, buildFirstAvailableFTSPeriods(quarterlyFTS, ['dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber'], 'quarterly')),
-        quarterlyStockBasedCompensation: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyStockBasedCompensation, buildFTSPeriods(quarterlyFTS, 'stockBasedCompensation', 'quarterly')),
+        quarterlyEps:                    pickPreferredPeriods(storedPeriods?.quarterlyEps, buildFirstAvailableFTSPeriods(safeQuarterlyFTS, ['dilutedEPS', 'basicEPS'], 'quarterly')),
+        quarterlyDilutedShares:          pickPreferredPeriods(storedPeriods?.quarterlyDilutedShares, buildFirstAvailableFTSPeriods(safeQuarterlyFTS, ['dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber'], 'quarterly')),
+        quarterlyStockBasedCompensation: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyStockBasedCompensation, buildFTSPeriods(safeQuarterlyFTS, 'stockBasedCompensation', 'quarterly')),
         // Quarterly — Balance Sheet
-        quarterlyTotalAssets:       pickPeriods(storedPeriods?.quarterlyTotalAssets, buildFTSPeriods(quarterlyFTS, 'totalAssets',                         'quarterly')),
-        quarterlyTotalLiabilities:  pickPeriods(storedPeriods?.quarterlyTotalLiabilities, buildFTSPeriods(quarterlyFTS, 'totalLiabilitiesNetMinorityInterest', 'quarterly')),
-        quarterlyNetCash:           pickPeriods(storedPeriods?.quarterlyNetCash, buildNetCashPeriods(quarterlyFTS, 'quarterly')),
+        quarterlyTotalAssets:       pickPeriods(storedPeriods?.quarterlyTotalAssets, buildFTSPeriods(safeQuarterlyFTS, 'totalAssets',                         'quarterly')),
+        quarterlyTotalLiabilities:  pickPeriods(storedPeriods?.quarterlyTotalLiabilities, buildFTSPeriods(safeQuarterlyFTS, 'totalLiabilitiesNetMinorityInterest', 'quarterly')),
+        quarterlyNetCash:           pickPeriods(storedPeriods?.quarterlyNetCash, buildNetCashPeriods(safeQuarterlyFTS, 'quarterly')),
         // Quarterly — Cash Flow
-        quarterlyOperatingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyOperatingCashFlow, buildFTSPeriods(quarterlyFTS, 'operatingCashFlow',  'quarterly')),
-        quarterlyInvestingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyInvestingCashFlow, buildFTSPeriods(quarterlyFTS, 'investingCashFlow',  'quarterly')),
-        quarterlyFinancingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFinancingCashFlow, buildFTSPeriods(quarterlyFTS, 'financingCashFlow',  'quarterly')),
-        quarterlyFreeCashFlow:      pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFreeCashFlow, buildFTSPeriods(quarterlyFTS, 'freeCashFlow',       'quarterly')),
+        quarterlyOperatingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyOperatingCashFlow, buildFTSPeriods(safeQuarterlyFTS, 'operatingCashFlow',  'quarterly')),
+        quarterlyInvestingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyInvestingCashFlow, buildFTSPeriods(safeQuarterlyFTS, 'investingCashFlow',  'quarterly')),
+        quarterlyFinancingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFinancingCashFlow, buildFTSPeriods(safeQuarterlyFTS, 'financingCashFlow',  'quarterly')),
+        quarterlyFreeCashFlow:      pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFreeCashFlow, buildFTSPeriods(safeQuarterlyFTS, 'freeCashFlow',       'quarterly')),
       });
     } catch (e) {
       console.error('Stock detail error:', e);

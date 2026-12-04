@@ -5,6 +5,7 @@ import {
   CURRENT_FUNDAMENTALS_PARSER_VERSION,
   computeHistoricalAnchors,
   createProductionFundamentalsDeps,
+  filterYahooFtsByCurrency,
   getOrFetchStoredFundamentals,
   hasConsecutiveQuarters,
   normalizeFundamentalsCurrency,
@@ -1100,4 +1101,28 @@ test('storedToStockDetailPeriods maps extended annual/quarterly series, normaliz
   assert.deepEqual(pickPreferredPeriods(p3, p3), p3); // primary < 4 but fallback not larger -> primary
   assert.deepEqual(pickPreferredPeriods(p3, p2), p3); // primary larger -> primary
   assert.deepEqual(pickPreferredPeriods(p4, p5), p4); // primary >= 4 -> primary
+});
+
+test('filterYahooFtsByCurrency prevents unconverted foreign Yahoo FTS rows from mixing into converted USD payloads and aligns mismatch fallbacks with reportedCurrency', () => {
+  const rows = [
+    { date: '2023-12-31', currencyCode: 'TWD', totalRevenue: 2_161_736_000_000 },
+    { date: '2024-12-31', currencyCode: 'twd', totalRevenue: 2_894_308_000_000 },
+    { date: '2024-12-31', currencyCode: 'USD', totalRevenue: 90_000_000_000 },
+    { date: '2024-12-31', totalRevenue: 88_000_000_000 }, // missing currencyCode
+  ];
+
+  // Converted ADR (reportedCurrency='TWD' !== quoteCurrency='USD', activeStatementCurrency='USD'):
+  // requireExplicitCurrency=true filters out raw TWD rows AND missing-currency rows
+  const convertedUsdRows = filterYahooFtsByCurrency(rows, 'USD', true);
+  assert.deepEqual(convertedUsdRows, [rows[2]]);
+
+  // FX-failed ADR (currencyMismatch=true, activeStatementCurrency=reportedCurrency='TWD'):
+  // requireExplicitCurrency=true keeps only explicit TWD rows (case-insensitive) and rejects USD / unlabelled rows
+  const mismatchTwdRows = filterYahooFtsByCurrency(rows, 'TWD', true);
+  assert.deepEqual(mismatchTwdRows, [rows[0], rows[1]]);
+
+  // Same-currency US stock (reportedCurrency === quoteCurrency === 'USD'):
+  // requireExplicitCurrency=false keeps explicit USD rows AND unlabelled rows, while still rejecting foreign TWD rows
+  const domesticUsdRows = filterYahooFtsByCurrency(rows, 'USD', false);
+  assert.deepEqual(domesticUsdRows, [rows[2], rows[3]]);
 });
