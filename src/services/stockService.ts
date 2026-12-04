@@ -2,6 +2,7 @@ import {
   BenchmarkRange,
   BenchmarksResponse,
   DeepDiveFundamentals,
+  EarningsCalendarEntry,
   ScreenerQuote,
   StockChartData,
   StockData,
@@ -175,4 +176,28 @@ export async function fetchBenchmarks(
 
   benchmarksInFlight.set(range, request);
   return request;
+}
+
+export async function fetchEarningsCalendar(
+  tickers: string[],
+): Promise<Record<string, EarningsCalendarEntry>> {
+  const normalized = Array.from(
+    new Set(
+      tickers
+        .map((t) => t.trim().toUpperCase())
+        .filter((t) => t.length > 0),
+    ),
+  );
+  if (normalized.length === 0) return {};
+
+  const res = await fetch('/api/earnings/calendar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tickers: normalized }),
+  });
+  if (!res.ok) {
+    throw new Error('Failed to fetch earnings calendar');
+  }
+  const data = (await res.json()) as { entries?: Record<string, EarningsCalendarEntry> };
+  return data.entries ?? {};
 }
