@@ -32,15 +32,21 @@ export function useEarningsStories(user: User | null) {
       ? doc(db, 'users', user.uid, 'earningsStories', story.id)
       : doc(collection(db, 'users', user.uid, 'earningsStories'));
     const existing = stories.find((s) => s.id === story.id);
+    const sanitizedMetrics = story.metrics.map((metric) =>
+      Object.fromEntries(
+        Object.entries(metric).filter(([, val]) => val !== undefined),
+      ),
+    );
     try {
       await setDoc(ref, {
         ticker: story.ticker,
         title: story.title,
         question: story.question,
-        metrics: story.metrics,
+        metrics: sanitizedMetrics,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       });
+      toast.success('Story saved');
     } catch (err) {
       toast.error('Failed to save story');
       throw err;
@@ -49,8 +55,13 @@ export function useEarningsStories(user: User | null) {
 
   const deleteStory = async (id: string) => {
     if (!user) return;
-    await deleteDoc(doc(db, 'users', user.uid, 'earningsStories', id));
-    toast.success('Story deleted');
+    try {
+      await deleteDoc(doc(db, 'users', user.uid, 'earningsStories', id));
+      toast.success('Story deleted');
+    } catch (err) {
+      toast.error('Failed to delete story');
+      throw err;
+    }
   };
 
   return { stories, saveStory, deleteStory };
