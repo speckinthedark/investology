@@ -13,6 +13,10 @@ const ANNUAL_MIN_DAYS = 330;
 const ANNUAL_MAX_DAYS = 400;
 const QUARTER_MIN_DAYS = 70;
 const QUARTER_MAX_DAYS = 115;
+const YTD_6M_MIN_DAYS = 160;
+const YTD_6M_MAX_DAYS = 205;
+const YTD_9M_MIN_DAYS = 250;
+const YTD_9M_MAX_DAYS = 295;
 
 const MAX_ANNUAL_YEARS = 15;
 const MAX_QUARTERS = 20;
@@ -44,6 +48,7 @@ interface RawFactEntry {
 }
 
 interface DurationFact {
+  start: string;
   end: string;
   val: number;
   filed: string;
@@ -409,6 +414,7 @@ function extractDurationMap<K extends string | number>(
 
         const bucket = bucketFn(entry.end);
         const candidate: DurationFact = {
+          start: entry.start,
           end: entry.end,
           val: entry.val,
           filed,
@@ -430,6 +436,183 @@ function extractDurationMap<K extends string | number>(
   }
 
   return merged;
+}
+
+function findMatchingPriorYtdFact(
+  candidates: Iterable<DurationFact>,
+  target: DurationFact,
+): DurationFact | null {
+  let best: DurationFact | null = null;
+  for (const candidate of candidates) {
+    if (candidate.start !== target.start) continue;
+    const diffDays = daysBetween(candidate.end, target.end);
+    if (diffDays == null || diffDays < QUARTER_MIN_DAYS || diffDays > QUARTER_MAX_DAYS) {
+      continue;
+    }
+    if (!best || isNewerFiling(candidate, best)) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function deriveDifferencedQuarterFact(
+  cumulative: DurationFact,
+  prior: DurationFact,
+): DurationFact {
+  return {
+    start: prior.end,
+    end: cumulative.end,
+    val: cumulative.val - prior.val,
+    filed: cumulative.filed >= prior.filed ? cumulative.filed : prior.filed,
+    isAmended: cumulative.isAmended || prior.isAmended,
+  };
+}
+
+function extractQuarterlyCashFlowMap(
+  factsRoot: Record<string, unknown>,
+  specs: TagSpec[],
+  unitMatcher: (unitKey: string) => boolean,
+  annualMap: Map<number, DurationFact>,
+  recordFiled: (filed: string) => void,
+): Map<string, DurationFact> {
+  const quarterKeyFn = (endDate: string) => endDate;
+  const q3m = extractDurationMap(
+    factsRoot,
+    specs,
+    QUARTERLY_FORMS,
+    QUARTER_MIN_DAYS,
+    QUARTER_MAX_DAYS,
+    unitMatcher,
+    quarterKeyFn,
+    recordFiled,
+  );
+  const q6m = extractDurationMap(
+    factsRoot,
+    specs,
+    QUARTERLY_FORMS,
+    YTD_6M_MIN_DAYS,
+    YTD_6M_MAX_DAYS,
+    unitMatcher,
+    quarterKeyFn,
+    recordFiled,
+  );
+  const q9m = extractDurationMap(
+    factsRoot,
+    specs,
+    QUARTERLY_FORMS,
+    YTD_9M_MIN_DAYS,
+    YTD_9M_MAX_DAYS,
+    unitMatcher,
+    quarterKeyFn,
+    recordFiled,
+  );
+
+  const result = new Map<string, DurationFact>(q3m);
+
+  // Derive standalone Q2 from 6M YTD - matching Q1 (same fiscal-year start)
+  for (const fact6m of q6m.values()) {
+    if (result.has(fact6m.end)) continue;
+    const fact3m = findMatchingPriorYtdFact(q3m.values(), fact6m);
+    if (fact3m) {
+      result.set(fact6m.end, deriveDifferencedQuarterFact(fact6m, fact3m));
+    }
+  }
+
+  // Derive standalone Q3 from 9M YTD - matching 6M YTD (same fiscal-year start)
+  for (const fact9m of q9m.values()) {
+    if (result.has(fact9m.end)) continue;
+    const fact6m = findMatchingPriorYtdFact(q6m.values(), fact9m);
+    if (fact6m) {
+      result.set(fact9m.end, deriveDifferencedQuarterFact(fact9m, fact6m));
+    }
+  }
+
+  // Derive standalone Q4 from Annual (10-K) - matching 9M YTD (same fiscal-year start)
+  for (const factAnnual of annualMap.values()) {
+    if (result.has(factAnnual.end)) continue;
+    const fact9m = findMatchingPriorYtdFact(q9m.values(), factAnnual);
+    if (fact9m) {
+      result.set(factAnnual.end, deriveDifferencedQuarterFact(factAnnual, fact9m));
+    }
+  }
+
+  return result;
+}
+
+function extractQuarterlyIncomeMap(
+  factsRoot: Record<string, unknown>,
+  specs: TagSpec[],
+  unitMatcher: (unitKey: string) => boolean,
+  annualMap: Map<number, DurationFact>,
+  recordFiled: (filed: string) => void,
+): Map<string, DurationFact> {
+  const quarterKeyFn = (endDate: string) => endDate;
+  const q3m = extractDurationMap(
+    factsRoot,
+    specs,
+    QUARTERLY_FORMS,
+    QUARTER_MIN_DAYS,
+    QUARTER_MAX_DAYS,
+    unitMatcher,
+    quarterKeyFn,
+    recordFiled,
+  );
+  const q9m = extractDurationMap(
+    factsRoot,
+    specs,
+    QUARTERLY_FORMS,
+    YTD_9M_MIN_DAYS,
+    YTD_9M_MAX_DAYS,
+    unitMatcher,
+    quarterKeyFn,
+    recordFiled,
+  );
+
+  const result = new Map<string, DurationFact>(q3m);
+  const q3mList = Array.from(q3m.values());
+
+  // Derive standalone Q4 from Annual (10-K) - 9M YTD (or Annual - (Q1 + Q2 + Q3) if 9M YTD is absent)
+  for (const factAnnual of annualMap.values()) {
+    if (result.has(factAnnual.end)) continue;
+
+    const fact9m = findMatchingPriorYtdFact(q9m.values(), factAnnual);
+    if (fact9m) {
+      result.set(factAnnual.end, deriveDifferencedQuarterFact(factAnnual, fact9m));
+      continue;
+    }
+
+    const q1 = q3mList.find((q) => q.start === factAnnual.start);
+    if (!q1) continue;
+    const q2 = q3mList.find((q) => {
+      const gap = daysBetween(q1.end, q.start);
+      return gap != null && gap >= 0 && gap <= 3;
+    });
+    if (!q2) continue;
+    const q3 = q3mList.find((q) => {
+      const gap = daysBetween(q2.end, q.start);
+      const rem = daysBetween(q.end, factAnnual.end);
+      return (
+        gap != null &&
+        gap >= 0 &&
+        gap <= 3 &&
+        rem != null &&
+        rem >= QUARTER_MIN_DAYS &&
+        rem <= QUARTER_MAX_DAYS
+      );
+    });
+    if (!q3) continue;
+
+    result.set(factAnnual.end, {
+      start: q3.end,
+      end: factAnnual.end,
+      val: factAnnual.val - (q1.val + q2.val + q3.val),
+      filed: factAnnual.filed,
+      isAmended: factAnnual.isAmended || q1.isAmended || q2.isAmended || q3.isAmended,
+    });
+  }
+
+  return result;
 }
 
 function extractInstantTagLists(
@@ -855,149 +1038,125 @@ export function parseEdgarCompanyFacts(
       };
     });
 
-  // --- Standalone Quarterly Duration Metrics (70-115d only) ---
-  // Bucket by exact end date so distinct quarter periods can never overwrite each other
-  const quarterKeyFn = (endDate: string) => endDate;
-
-  const qRevenue = extractDurationMap(
+  // --- Standalone Quarterly Duration Metrics (with YTD differencing for cash flows & Q4 derivation) ---
+  const qRevenue = extractQuarterlyIncomeMap(
     factsRoot,
     REVENUE_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualRevenue,
     recordFiled,
   );
-  const qGrossProfit = extractDurationMap(
+  const qGrossProfit = extractQuarterlyIncomeMap(
     factsRoot,
     GROSS_PROFIT_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualGrossProfit,
     recordFiled,
   );
-  const qNetIncome = extractDurationMap(
+  const qNetIncome = extractQuarterlyIncomeMap(
     factsRoot,
     NET_INCOME_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualNetIncome,
     recordFiled,
   );
-  const qOperatingCf = extractDurationMap(
+  const qOperatingCf = extractQuarterlyCashFlowMap(
     factsRoot,
     OPERATING_CF_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualOperatingCf,
     recordFiled,
   );
-  const qInvestingCf = extractDurationMap(
+  const qInvestingCf = extractQuarterlyCashFlowMap(
     factsRoot,
     INVESTING_CF_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualInvestingCf,
     recordFiled,
   );
-  const qFinancingCf = extractDurationMap(
+  const qFinancingCf = extractQuarterlyCashFlowMap(
     factsRoot,
     FINANCING_CF_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualFinancingCf,
     recordFiled,
   );
-  const qCapex = extractDurationMap(
+  const qCapex = extractQuarterlyCashFlowMap(
     factsRoot,
     CAPEX_TAGS,
-    QUARTERLY_FORMS,
-    QUARTER_MIN_DAYS,
-    QUARTER_MAX_DAYS,
     monetaryUnitMatcher,
-    quarterKeyFn,
+    annualCapex,
     recordFiled,
   );
 
-  // --- Quarterly Balance-Sheet Instant Metrics ---
+  // --- Quarterly Balance-Sheet Instant Metrics (include annual forms so derived Q4 gets year-end BS) ---
   const qCashPrimary = extractInstantTagLists(
     factsRoot,
     CASH_PRIMARY_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qShortTermInv = extractInstantTagLists(
     factsRoot,
     SHORT_TERM_INVESTMENTS_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qCashFallback = extractInstantTagLists(
     factsRoot,
     CASH_FALLBACK_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qNoncurrentDebt = extractInstantTagLists(
     factsRoot,
     NONCURRENT_DEBT_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qCurrentLtDebt = extractInstantTagLists(
     factsRoot,
     CURRENT_LT_DEBT_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qShortTermBorrowings = extractInstantTagLists(
     factsRoot,
     SHORT_TERM_BORROWINGS_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qDebtCurrent = extractInstantTagLists(
     factsRoot,
     DEBT_CURRENT_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qCombinedDebt = extractInstantTagLists(
     factsRoot,
     COMBINED_DEBT_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qAssets = extractInstantTagLists(
     factsRoot,
     ASSETS_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
   const qLiabilities = extractInstantTagLists(
     factsRoot,
     LIABILITIES_TAGS,
-    QUARTERLY_FORMS,
+    RELEVANT_SUBMISSION_FORMS,
     monetaryUnitMatcher,
     recordFiled,
   );
@@ -1126,8 +1285,8 @@ async function loadTickerCikMap(fetchImpl: typeof fetch): Promise<Map<string, st
         if (!rawTicker || !cik10) continue;
 
         map.set(rawTicker, cik10);
-        const dashVariant = rawTicker.replace(/\./g, '-');
-        const dotVariant = rawTicker.replace(/-/g, '.');
+        const dashVariant = rawTicker.replace(/[./]/g, '-');
+        const dotVariant = dashVariant.replace(/-/g, '.');
         if (!map.has(dashVariant)) map.set(dashVariant, cik10);
         if (!map.has(dotVariant)) map.set(dotVariant, cik10);
       }
@@ -1156,10 +1315,13 @@ export async function fetchTickerCik(
   const map = await loadTickerCikMap(fetchImpl);
   if (!map) return null;
 
+  const dashVariant = normalized.replace(/[./]/g, '-');
+  const dotVariant = dashVariant.replace(/-/g, '.');
+
   return (
     map.get(normalized) ??
-    map.get(normalized.replace(/\./g, '-')) ??
-    map.get(normalized.replace(/-/g, '.')) ??
+    map.get(dashVariant) ??
+    map.get(dotVariant) ??
     null
   );
 }
@@ -1186,7 +1348,7 @@ export async function fetchEdgarFundamentals(
   ticker: string,
   opts?: { cik?: string | null; fetchImpl?: typeof fetch },
 ): Promise<StoredFundamentals | null> {
-  const normalizedTicker = ticker.trim().toUpperCase();
+  const normalizedTicker = ticker.trim().toUpperCase().replace(/\//g, '-');
   if (!normalizedTicker) return null;
 
   const fetchImpl = opts?.fetchImpl ?? globalThis.fetch;

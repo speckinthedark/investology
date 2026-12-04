@@ -250,20 +250,16 @@ export function computeHistoricalAnchors(annuals: AnnualFinancials[]): Historica
   };
 }
 
-function getLatestDilutedShares(
-  annuals: AnnualFinancials[],
-  marketCap: number | null,
-  price: number | null,
-): number | null {
+const SHARE_ALIGNMENT_UPPER_RATIO = 1.35;
+const SHARE_ALIGNMENT_LOWER_RATIO = 0.75;
+
+function getLatestFilingDilutedShares(annuals: AnnualFinancials[]): number | null {
   const sorted = [...annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
   for (let i = sorted.length - 1; i >= 0; i -= 1) {
     const shares = sorted[i].dilutedShares;
     if (isFiniteNumber(shares) && shares > 0) {
       return shares;
     }
-  }
-  if (isFiniteNumber(marketCap) && isFiniteNumber(price) && marketCap > 0 && price > 0) {
-    return marketCap / price;
   }
   return null;
 }
@@ -281,13 +277,30 @@ export async function normalizeFundamentalsCurrency(
 ): Promise<NormalizedFundamentalsResult> {
   const from = (stored.reportedCurrency || 'USD').trim().toUpperCase();
   const to = (quoteCurrency || 'USD').trim().toUpperCase();
-  const fallbackShares = getLatestDilutedShares(stored.annuals, marketCap, price);
+  const filingShares = getLatestFilingDilutedShares(stored.annuals);
+  const impliedShares =
+    isFiniteNumber(marketCap) && isFiniteNumber(price) && marketCap > 0 && price > 0
+      ? marketCap / price
+      : null;
+  const fallbackShares = filingShares ?? impliedShares;
 
   if (from === to) {
+    let alignedShares = filingShares;
+    if (impliedShares != null) {
+      if (filingShares == null || filingShares <= 0) {
+        alignedShares = impliedShares;
+      } else {
+        const ratio = impliedShares / filingShares;
+        if (ratio > SHARE_ALIGNMENT_UPPER_RATIO || ratio < SHARE_ALIGNMENT_LOWER_RATIO) {
+          alignedShares = impliedShares;
+        }
+      }
+    }
+
     return {
       annuals: stored.annuals,
       quarterlies: stored.quarterlies,
-      dilutedShares: fallbackShares,
+      dilutedShares: alignedShares,
       currencyConvertedFrom: null,
       currencyMismatch: false,
     };
@@ -348,10 +361,7 @@ export async function normalizeFundamentalsCurrency(
     freeCashFlow: scaleValue(row.freeCashFlow, rate),
   }));
 
-  const adrShares =
-    isFiniteNumber(marketCap) && isFiniteNumber(price) && marketCap > 0 && price > 0
-      ? marketCap / price
-      : fallbackShares;
+  const adrShares = impliedShares ?? fallbackShares;
 
   return {
     annuals: scaledAnnuals,
@@ -381,15 +391,22 @@ async function safeTierFetch(
   }
 }
 
+function withCanonicalTicker(
+  doc: StoredFundamentals,
+  canonicalTicker: string,
+): StoredFundamentals {
+  return doc.ticker === canonicalTicker ? doc : { ...doc, ticker: canonicalTicker };
+}
+
 export async function getOrFetchStoredFundamentals(
   deps: FundamentalsStoreDeps,
   ticker: string,
   opts?: { forceRefresh?: boolean; cik?: string | null },
 ): Promise<StoredFundamentals | null> {
-  const normalized = ticker.trim().toUpperCase();
-  if (!normalized) return null;
+  const canonicalTicker = sanitizeFundamentalsDocId(ticker);
+  if (!canonicalTicker) return null;
 
-  const docId = sanitizeFundamentalsDocId(normalized);
+  const docId = canonicalTicker;
   const forceRefresh = Boolean(opts?.forceRefresh);
 
   if (!forceRefresh) {
@@ -400,20 +417,22 @@ export async function getOrFetchStoredFundamentals(
   }
 
   const edgar = await safeTierFetch(() =>
-    deps.fetchEdgar(normalized, opts?.cik ? { cik: opts.cik } : undefined),
+    deps.fetchEdgar(canonicalTicker, opts?.cik ? { cik: opts.cik } : undefined),
   );
   if (countUsableAnnualRevenues(edgar) >= MIN_PREFERRED_ANNUAL_REVENUES && edgar) {
-    await deps.saveStored(docId, edgar);
-    return edgar;
+    const normalizedDoc = withCanonicalTicker(edgar, canonicalTicker);
+    await deps.saveStored(docId, normalizedDoc);
+    return normalizedDoc;
   }
 
-  const fmp = await safeTierFetch(() => deps.fetchFmp(normalized));
+  const fmp = await safeTierFetch(() => deps.fetchFmp(canonicalTicker));
   if (countUsableAnnualRevenues(fmp) >= MIN_PREFERRED_ANNUAL_REVENUES && fmp) {
-    await deps.saveStored(docId, fmp);
-    return fmp;
+    const normalizedDoc = withCanonicalTicker(fmp, canonicalTicker);
+    await deps.saveStored(docId, normalizedDoc);
+    return normalizedDoc;
   }
 
-  const yahoo = await safeTierFetch(() => deps.fetchYahoo(normalized));
+  const yahoo = await safeTierFetch(() => deps.fetchYahoo(canonicalTicker));
 
   const candidates = [edgar, fmp, yahoo].filter(hasUsablePeriods);
   if (candidates.length === 0) {
@@ -430,8 +449,9 @@ export async function getOrFetchStoredFundamentals(
     }
   }
 
-  await deps.saveStored(docId, best);
-  return best;
+  const normalizedBest = withCanonicalTicker(best, canonicalTicker);
+  await deps.saveStored(docId, normalizedBest);
+  return normalizedBest;
 }
 
 function isValidRefreshTicker(ticker: string): boolean {
@@ -466,7 +486,7 @@ export async function runDailyFundamentalsRefresh(
     if (!ticker || !isValidRefreshTicker(ticker)) continue;
     const docId = sanitizeFundamentalsDocId(ticker);
     storedByDocId.set(docId, doc);
-    tickerSet.add(ticker);
+    tickerSet.add(docId);
   }
 
   for (const uid of userIds) {
@@ -475,7 +495,7 @@ export async function runDailyFundamentalsRefresh(
       const ticker = holding.ticker?.trim().toUpperCase();
       if (!ticker || !isValidRefreshTicker(ticker)) continue;
       if (!isFiniteNumber(holding.shares) || holding.shares <= 0) continue;
-      tickerSet.add(ticker);
+      tickerSet.add(sanitizeFundamentalsDocId(ticker));
     }
   }
 
@@ -639,6 +659,54 @@ export function storedToStockDetailPeriods(
     quarterlyFinancingCashFlow: mapQuarterlyPeriods(quarterlies, (r) => r.financingCashFlow),
     quarterlyFreeCashFlow: mapQuarterlyPeriods(quarterlies, (r) => r.freeCashFlow),
   };
+}
+
+function parseQuarterIndex(label: string): number | null {
+  const match = /^Q([1-4])\s+(\d{2}|\d{4})$/i.exec(label.trim());
+  if (!match) return null;
+  const quarter = Number(match[1]);
+  const rawYear = Number(match[2]);
+  const fullYear = match[2].length === 2 ? (rawYear >= 70 ? 1900 + rawYear : 2000 + rawYear) : rawYear;
+  return fullYear * 4 + (quarter - 1);
+}
+
+export function hasConsecutiveQuarters(
+  periods: FinancialPeriod[],
+  minConsecutive = 3,
+): boolean {
+  if (periods.length < minConsecutive) return false;
+  const indices: number[] = [];
+  for (const period of periods) {
+    const idx = parseQuarterIndex(period.label);
+    if (idx != null) {
+      indices.push(idx);
+    }
+  }
+  if (indices.length < minConsecutive) return false;
+
+  let run = 1;
+  let maxRun = 1;
+  for (let i = 1; i < indices.length; i += 1) {
+    const diff = indices[i] - indices[i - 1];
+    if (diff === 1) {
+      run += 1;
+      if (run > maxRun) maxRun = run;
+    } else if (diff > 1 || diff < 0) {
+      run = 1;
+    }
+  }
+  return maxRun >= minConsecutive;
+}
+
+export function pickQuarterlyCashFlowPeriods(
+  primary: FinancialPeriod[] | undefined,
+  fallback: FinancialPeriod[],
+): FinancialPeriod[] {
+  if (!primary || primary.length === 0) return fallback;
+  if (!hasConsecutiveQuarters(primary) && hasConsecutiveQuarters(fallback)) {
+    return fallback;
+  }
+  return primary;
 }
 
 function parseYahooFtsDate(raw: unknown): string | null {

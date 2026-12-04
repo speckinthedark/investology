@@ -810,13 +810,15 @@ test('fetchTickerCik normalizes BRK-B / BRK.B, sends custom SEC User-Agent, and 
     );
   }) as typeof fetch;
 
-  const [cikDot, cikDash] = await Promise.all([
+  const [cikDot, cikDash, cikSlash] = await Promise.all([
     fetchTickerCik('BRK.B', fakeFetch),
     fetchTickerCik('brk-b', fakeFetch),
+    fetchTickerCik('BRK/B', fakeFetch),
   ]);
 
   assert.equal(cikDot, '0001067983');
   assert.equal(cikDash, '0001067983');
+  assert.equal(cikSlash, '0001067983');
   assert.equal(calls, 1, 'concurrent calls should share one in-flight fetch');
   assert.equal(capturedUrl, 'https://www.sec.gov/files/company_tickers.json');
   assert.ok(capturedHeaders['user-agent']?.includes('StockPulseTracker') || Boolean(process.env.SEC_USER_AGENT));
@@ -897,4 +899,153 @@ test('fetchLatestFilingDate and fetchEdgarFundamentals fetch SEC endpoints with 
   assert.ok(!Number.isNaN(Date.parse(fundamentals.refreshedAt)));
   assert.ok(urls.includes('https://data.sec.gov/submissions/CIK0000320193.json'));
   assert.ok(urls.includes('https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json'));
+});
+
+test('parseEdgarCompanyFacts derives standalone Q2/Q3/Q4 cash flows from 10-Q YTD cumulative facts and 10-K annuals sharing fiscal-year start', () => {
+  const rawFacts = {
+    facts: {
+      'us-gaap': {
+        Revenues: {
+          units: {
+            USD: [
+              // Standalone Q1/Q2/Q3 + 9M YTD + Annual 10-K
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 20_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 22_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 25_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 67_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 95_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        NetIncomeLoss: {
+          units: {
+            USD: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 4_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-04-01', end: '2024-06-30', val: 4_500, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-07-01', end: '2024-09-30', val: 5_500, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              // No 9M YTD net income: Q4 should still derive from Annual - (Q1+Q2+Q3)
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 20_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        NetCashProvidedByUsedInOperatingActivities: {
+          units: {
+            USD: [
+              // Prior-year orphan 6M YTD with no 2023 Q1 3M -> must NOT subtract 2024 Q1 or leak raw 6M
+              makeFact({ start: '2023-01-01', end: '2023-06-30', val: 19_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              // FY2024: Q1 (3M), Q2 (6M YTD), Q3 (9M YTD), FY (12M 10-K)
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 10_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-01-01', end: '2024-06-30', val: 22_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 37_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 55_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        NetCashProvidedByUsedInInvestingActivities: {
+          units: {
+            USD: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: -3_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-01-01', end: '2024-06-30', val: -7_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: -12_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: -18_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        NetCashProvidedByUsedInFinancingActivities: {
+          units: {
+            USD: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: -2_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-01-01', end: '2024-06-30', val: -5_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: -9_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: -14_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        PaymentsToAcquirePropertyPlantAndEquipment: {
+          units: {
+            USD: [
+              makeFact({ start: '2024-01-01', end: '2024-03-31', val: 2_000, form: '10-Q', filed: '2024-05-01', fp: 'Q1' }),
+              makeFact({ start: '2024-01-01', end: '2024-06-30', val: 5_000, form: '10-Q', filed: '2024-08-01', fp: 'Q2' }),
+              makeFact({ start: '2024-01-01', end: '2024-09-30', val: 8_000, form: '10-Q', filed: '2024-11-01', fp: 'Q3' }),
+              makeFact({ start: '2024-01-01', end: '2024-12-31', val: 12_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+        Assets: {
+          units: {
+            USD: [
+              makeFact({ end: '2024-12-31', val: 150_000, form: '10-K', filed: '2025-02-20', fp: 'FY' }),
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseEdgarCompanyFacts(rawFacts, 'YTDCF');
+  assert.ok(parsed);
+  assert.equal(parsed.quarterlies.length, 4);
+
+  assert.deepEqual(
+    parsed.quarterlies.map((q) => ({
+      label: q.label,
+      date: q.date,
+      revenue: q.revenue,
+      netIncome: q.netIncome,
+      ocf: q.operatingCashFlow,
+      icf: q.investingCashFlow,
+      fin: q.financingCashFlow,
+      fcf: q.freeCashFlow,
+    })),
+    [
+      { label: 'Q1 24', date: '2024-03-31', revenue: 20_000, netIncome: 4_000, ocf: 10_000, icf: -3_000, fin: -2_000, fcf: 8_000 },
+      { label: 'Q2 24', date: '2024-06-30', revenue: 22_000, netIncome: 4_500, ocf: 12_000, icf: -4_000, fin: -3_000, fcf: 9_000 },
+      { label: 'Q3 24', date: '2024-09-30', revenue: 25_000, netIncome: 5_500, ocf: 15_000, icf: -5_000, fin: -4_000, fcf: 12_000 },
+      { label: 'Q4 24', date: '2024-12-31', revenue: 28_000, netIncome: 6_000, ocf: 18_000, icf: -6_000, fin: -5_000, fcf: 14_000 },
+    ],
+  );
+  // Derived Q4 also picks up year-end balance sheet from 10-K
+  assert.equal(parsed.quarterlies[3].totalAssets, 150_000);
+});
+
+test('fetchEdgarFundamentals normalizes slash tickers like BRK/B to BRK-B', async () => {
+  const fakeFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('company_tickers.json')) {
+      return new Response(
+        JSON.stringify({ '0': { cik_str: 1067983, ticker: 'BRK-B', title: 'BERKSHIRE HATHAWAY INC' } }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/companyfacts/CIK0001067983.json')) {
+      return new Response(
+        JSON.stringify({
+          facts: {
+            'us-gaap': {
+              Revenues: {
+                units: {
+                  USD: [
+                    makeFact({
+                      start: '2024-01-01',
+                      end: '2024-12-31',
+                      val: 370_000_000_000,
+                      form: '10-K',
+                      filed: '2025-02-24',
+                    }),
+                  ],
+                },
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const fundamentals = await fetchEdgarFundamentals('brk/b', { fetchImpl: fakeFetch });
+  assert.ok(fundamentals);
+  assert.equal(fundamentals.ticker, 'BRK-B');
+  assert.equal(fundamentals.cik, '0001067983');
 });

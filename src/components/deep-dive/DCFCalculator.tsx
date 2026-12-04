@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -142,9 +142,18 @@ function SliderControl({
 }: SliderControlProps) {
   const safeVal = Number.isFinite(value) ? value : 0;
   const [draft, setDraft] = useState(String(safeVal));
+  const isFocusedRef = useRef(false);
 
   useEffect(() => {
-    setDraft(String(safeVal));
+    setDraft((prev) => {
+      if (isFocusedRef.current) {
+        const prevParsed = parseFloat(prev);
+        if (Number.isFinite(prevParsed) && prevParsed === safeVal) {
+          return prev;
+        }
+      }
+      return String(safeVal);
+    });
   }, [safeVal]);
 
   const clampedSliderVal = Math.min(max, Math.max(min, safeVal));
@@ -161,6 +170,9 @@ function SliderControl({
             type="number"
             value={draft}
             step={step}
+            onFocus={() => {
+              isFocusedRef.current = true;
+            }}
             onChange={(e) => {
               const raw = e.target.value;
               setDraft(raw);
@@ -169,7 +181,10 @@ function SliderControl({
                 onChange(parsed);
               }
             }}
-            onBlur={() => setDraft(String(safeVal))}
+            onBlur={() => {
+              isFocusedRef.current = false;
+              setDraft(String(safeVal));
+            }}
             aria-label={label}
             className="w-20 bg-zinc-950 border border-zinc-700/80 focus:border-violet-500 rounded-md px-2 py-1 text-right text-xs font-bold text-white tabular-nums focus:outline-none"
           />

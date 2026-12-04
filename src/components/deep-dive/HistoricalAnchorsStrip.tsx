@@ -93,7 +93,9 @@ function cagrColor(value: number | null): string {
 
 export default function HistoricalAnchorsStrip({ fundamentals }: Props) {
   const [showTable, setShowTable] = useState(false);
-  const { anchors, latestBalanceSheet, annuals, currency } = fundamentals;
+  const { anchors, latestBalanceSheet, annuals, currency, reportedCurrency, currencyMismatch } =
+    fundamentals;
+  const statementCurrency = currencyMismatch ? reportedCurrency : currency;
 
   const sortedAnnualsDesc = useMemo(
     () => [...annuals].sort((a, b) => b.fiscalYear - a.fiscalYear),
@@ -228,11 +230,11 @@ export default function HistoricalAnchorsStrip({ fundamentals }: Props) {
               isNetCashPositive ? 'text-emerald-400' : 'text-rose-400',
             )}
           >
-            {formatCompactMoney(Math.abs(netCash), currency)}
+            {formatCompactMoney(Math.abs(netCash), statementCurrency)}
           </div>
           <div className="text-[10px] text-zinc-500 tabular-nums mt-1 truncate">
-            Cash {formatCompactMoney(latestBalanceSheet.cashAndEquivalents, currency)} · Debt{' '}
-            {formatCompactMoney(latestBalanceSheet.totalDebt, currency)}
+            Cash {formatCompactMoney(latestBalanceSheet.cashAndEquivalents, statementCurrency)} · Debt{' '}
+            {formatCompactMoney(latestBalanceSheet.totalDebt, statementCurrency)}
           </div>
         </div>
 
@@ -306,7 +308,7 @@ export default function HistoricalAnchorsStrip({ fundamentals }: Props) {
                       )}
                     </td>
                     <td className="py-2 px-4 text-right font-medium text-zinc-100 tabular-nums">
-                      {formatCompactMoney(row.revenue, currency)}
+                      {formatCompactMoney(row.revenue, statementCurrency)}
                     </td>
                     <td
                       className={cn(
@@ -316,7 +318,7 @@ export default function HistoricalAnchorsStrip({ fundamentals }: Props) {
                           : 'text-zinc-200',
                       )}
                     >
-                      {formatCompactMoney(row.operatingIncome, currency)}
+                      {formatCompactMoney(row.operatingIncome, statementCurrency)}
                     </td>
                     <td
                       className={cn(
@@ -326,7 +328,7 @@ export default function HistoricalAnchorsStrip({ fundamentals }: Props) {
                           : 'text-zinc-100',
                       )}
                     >
-                      {formatCompactMoney(row.freeCashFlow, currency)}
+                      {formatCompactMoney(row.freeCashFlow, statementCurrency)}
                     </td>
                     <td
                       className={cn(

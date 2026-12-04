@@ -5,7 +5,9 @@ import {
   computeHistoricalAnchors,
   createProductionFundamentalsDeps,
   getOrFetchStoredFundamentals,
+  hasConsecutiveQuarters,
   normalizeFundamentalsCurrency,
+  pickQuarterlyCashFlowPeriods,
   resolveLatestBalanceSheet,
   runDailyFundamentalsRefresh,
   storedToStockDetailPeriods,
@@ -694,4 +696,197 @@ test('resolveLatestBalanceSheet reads cash and debt from the same latest balance
     netCash: 30_000_000_000,
     dilutedShares: 500_000_000,
   });
+});
+
+test('normalizeFundamentalsCurrency aligns dilutedShares for USD-reporting multi-share ADRs and post-filing splits while preserving normal US stocks', async () => {
+  let fxCalls = 0;
+  const neverFx = async () => {
+    fxCalls += 1;
+    return 1;
+  };
+
+  // 1:6 USD-reporting ADR (e.g. BP): 20-F reports 16.2B ordinary shares, ADR marketCap/price implies 2.7B ADR shares (ratio 0.167 < 0.75)
+  const bpStored = makeStored({
+    ticker: 'BP',
+    reportedCurrency: 'USD',
+    annuals: [makeAnnual(2024, { dilutedShares: 16_200_000_000 })],
+  });
+  const bpNorm = await normalizeFundamentalsCurrency(bpStored, 'USD', 81_000_000_000, 30, neverFx);
+  assert.equal(bpNorm.dilutedShares, 2_700_000_000);
+  assert.equal(bpNorm.currencyMismatch, false);
+
+  // 1:2 USD-reporting ADR (e.g. SHEL): ratio 0.5 < 0.75
+  const shelStored = makeStored({
+    ticker: 'SHEL',
+    reportedCurrency: 'USD',
+    annuals: [makeAnnual(2024, { dilutedShares: 6_200_000_000 })],
+  });
+  const shelNorm = await normalizeFundamentalsCurrency(shelStored, 'USD', 217_000_000_000, 70, neverFx);
+  assert.equal(shelNorm.dilutedShares, 3_100_000_000);
+
+  // Post-filing 10-for-1 stock split: 10-K reports 2.45B pre-split shares, live marketCap/price implies 24.5B shares (ratio 10 > 1.35)
+  const splitStored = makeStored({
+    ticker: 'NVDA',
+    reportedCurrency: 'USD',
+    annuals: [makeAnnual(2024, { dilutedShares: 2_450_000_000 })],
+  });
+  const splitNorm = await normalizeFundamentalsCurrency(splitStored, 'USD', 3_185_000_000_000, 130, neverFx);
+  assert.equal(splitNorm.dilutedShares, 24_500_000_000);
+
+  // Normal US stock within +-10% of filing dilutedShares preserves filing dilutedShares
+  const normalStored = makeStored({
+    ticker: 'AAPL',
+    reportedCurrency: 'USD',
+    annuals: [makeAnnual(2024, { dilutedShares: 15_400_000_000 })],
+  });
+  const slightlyHigher = await normalizeFundamentalsCurrency(
+    normalStored,
+    'USD',
+    15_400_000_000 * 1.08 * 200,
+    200,
+    neverFx,
+  );
+  assert.equal(slightlyHigher.dilutedShares, 15_400_000_000);
+
+  const slightlyLower = await normalizeFundamentalsCurrency(
+    normalStored,
+    'USD',
+    15_400_000_000 * 0.92 * 200,
+    200,
+    neverFx,
+  );
+  assert.equal(slightlyLower.dilutedShares, 15_400_000_000);
+
+  // Missing filing dilutedShares falls back to impliedShares
+  const missingSharesStored = makeStored({
+    ticker: 'NEWCO',
+    reportedCurrency: 'USD',
+    annuals: [makeAnnual(2024, { dilutedShares: null })],
+  });
+  const missingNorm = await normalizeFundamentalsCurrency(
+    missingSharesStored,
+    'USD',
+    5_000_000_000,
+    50,
+    neverFx,
+  );
+  assert.equal(missingNorm.dilutedShares, 100_000_000);
+
+  assert.equal(fxCalls, 0);
+});
+
+test('getOrFetchStoredFundamentals and runDailyFundamentalsRefresh normalize slash tickers (BRK/B -> BRK-B) consistently', async () => {
+  const store = new Map<string, StoredFundamentals>();
+  const dispatched: string[] = [];
+
+  const deps: FundamentalsStoreDeps = {
+    async getStored(docId) {
+      return store.get(docId) ?? null;
+    },
+    async saveStored(docId, data) {
+      store.set(docId, data);
+    },
+    async fetchEdgar(ticker) {
+      dispatched.push(`edgar:${ticker}`);
+      return null;
+    },
+    async fetchFmp(ticker) {
+      dispatched.push(`fmp:${ticker}`);
+      return null;
+    },
+    async fetchYahoo(ticker) {
+      dispatched.push(`yahoo:${ticker}`);
+      return makeStored({ ticker, source: 'yahoo', cik: null });
+    },
+  };
+
+  const fetched = await getOrFetchStoredFundamentals(deps, 'brk/b');
+  assert.ok(fetched);
+  assert.equal(fetched.ticker, 'BRK-B');
+  assert.deepEqual(dispatched, ['edgar:BRK-B', 'fmp:BRK-B', 'yahoo:BRK-B']);
+  assert.equal(store.get('BRK-B')?.ticker, 'BRK-B');
+
+  // runDailyFundamentalsRefresh deduplicates stored BRK-B and holding BRK/B into one canonical ticker
+  const cronStore = new Map<string, StoredFundamentals>([
+    [
+      'BRK-B',
+      makeStored({
+        ticker: 'BRK-B',
+        source: 'edgar',
+        cik: '0001067983',
+        latestFilingDate: '2025-11-01',
+        refreshedAt: '2025-11-02T00:00:00.000Z',
+      }),
+    ],
+  ]);
+  const checkedCiks: string[] = [];
+  const cronDeps: FundamentalsCronDeps = {
+    async listUserIds() {
+      return ['user-1'];
+    },
+    async getHoldings() {
+      return [{ ticker: 'BRK/B', shares: 10, averagePrice: 400 }];
+    },
+    async listStoredFundamentals() {
+      return Array.from(cronStore.values());
+    },
+    async getStored(docId) {
+      return cronStore.get(docId) ?? null;
+    },
+    async saveStored(docId, data) {
+      cronStore.set(docId, data);
+    },
+    async fetchEdgar() {
+      return null;
+    },
+    async fetchFmp() {
+      return null;
+    },
+    async fetchYahoo() {
+      return null;
+    },
+    async fetchTickerCik() {
+      return '0001067983';
+    },
+    async fetchLatestFilingDate(cik) {
+      checkedCiks.push(cik);
+      return '2025-11-01';
+    },
+  };
+
+  const cronRes = await runDailyFundamentalsRefresh(cronDeps, { delayMs: 0 });
+  assert.equal(cronRes.totalTickers, 1);
+  assert.equal(cronRes.unchanged, 1);
+  assert.equal(cronRes.prewarmed, 0);
+  assert.deepEqual(checkedCiks, ['0001067983']);
+});
+
+test('pickQuarterlyCashFlowPeriods prefers consecutive Yahoo fallback over sparse Q1-only EDGAR bars', () => {
+  const sparseEdgar = [
+    { label: 'Q1 22', value: 10 },
+    { label: 'Q1 23', value: 12 },
+    { label: 'Q1 24', value: 14 },
+    { label: 'Q1 25', value: 16 },
+  ];
+  const consecutiveYahoo = [
+    { label: 'Q1 2024', value: 14 },
+    { label: 'Q2 2024', value: 15 },
+    { label: 'Q3 2024', value: 16 },
+    { label: 'Q4 2024', value: 18 },
+  ];
+  const consecutiveEdgar = [
+    { label: 'Q1 24', value: 14 },
+    { label: 'Q2 24', value: 15 },
+    { label: 'Q3 24', value: 16 },
+    { label: 'Q4 24', value: 18 },
+  ];
+
+  assert.equal(hasConsecutiveQuarters(sparseEdgar), false);
+  assert.equal(hasConsecutiveQuarters(consecutiveYahoo), true);
+  assert.equal(hasConsecutiveQuarters(consecutiveEdgar), true);
+
+  assert.deepEqual(pickQuarterlyCashFlowPeriods(sparseEdgar, consecutiveYahoo), consecutiveYahoo);
+  assert.deepEqual(pickQuarterlyCashFlowPeriods(consecutiveEdgar, consecutiveYahoo), consecutiveEdgar);
+  assert.deepEqual(pickQuarterlyCashFlowPeriods(sparseEdgar, []), sparseEdgar);
+  assert.deepEqual(pickQuarterlyCashFlowPeriods([], consecutiveYahoo), consecutiveYahoo);
 });

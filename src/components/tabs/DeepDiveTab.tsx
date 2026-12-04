@@ -169,6 +169,8 @@ export default function DeepDiveTab({
     setShowNotes(false);
     setHasUnsavedChanges(false);
     setIsRefreshingFinancials(false);
+    setIsSaving(false);
+    setIsDeleting(false);
     setErrorMsg('');
     setStatus('idle');
   }, []);
@@ -189,6 +191,8 @@ export default function DeepDiveTab({
     setShowNotes(false);
     setHasUnsavedChanges(false);
     setIsRefreshingFinancials(false);
+    setIsSaving(false);
+    setIsDeleting(false);
     setActiveScenario('base');
 
     try {
@@ -324,6 +328,8 @@ export default function DeepDiveTab({
 
   const handleSaveModel = async () => {
     if (!fundamentals || !scenarios || !exitMultiples || isSaving) return;
+    const activeReqId = requestIdRef.current;
+    const targetTicker = fundamentals.ticker.trim().toUpperCase();
     const baseResult = computeDCF(fundamentals, scenarios.base);
     setIsSaving(true);
     try {
@@ -338,15 +344,15 @@ export default function DeepDiveTab({
             : null,
         notes: notes.trim() ? notes.trim() : undefined,
       });
-      if (mountedRef.current) {
+      if (mountedRef.current && requestIdRef.current === activeReqId) {
         hasUserEditedRef.current = false;
-        hydratedFromSavedRef.current = fundamentals.ticker.trim().toUpperCase();
+        hydratedFromSavedRef.current = targetTicker;
         setHasUnsavedChanges(false);
       }
     } catch {
       // Toast handled by useValuations
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestIdRef.current === activeReqId) {
         setIsSaving(false);
       }
     }
@@ -354,17 +360,18 @@ export default function DeepDiveTab({
 
   const handleDeleteSaved = async () => {
     if (!fundamentals || isDeleting) return;
+    const activeReqId = requestIdRef.current;
     setIsDeleting(true);
     try {
       await onDeleteValuation(fundamentals.ticker);
-      if (mountedRef.current) {
+      if (mountedRef.current && requestIdRef.current === activeReqId) {
         hydratedFromSavedRef.current = null;
         hasUserEditedRef.current = true;
       }
     } catch {
       // Toast handled by useValuations
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestIdRef.current === activeReqId) {
         setIsDeleting(false);
       }
     }

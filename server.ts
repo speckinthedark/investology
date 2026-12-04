@@ -27,6 +27,7 @@ import {
   createProductionFundamentalsDeps,
   getOrFetchStoredFundamentals,
   normalizeFundamentalsCurrency,
+  pickQuarterlyCashFlowPeriods,
   resolveLatestBalanceSheet,
   runDailyFundamentalsRefresh,
   storedToStockDetailPeriods,
@@ -292,10 +293,10 @@ async function startServer() {
         quarterlyTotalLiabilities:  pickPeriods(storedPeriods?.quarterlyTotalLiabilities, buildFTSPeriods(quarterlyFTS, 'totalLiabilitiesNetMinorityInterest', 'quarterly')),
         quarterlyNetCash:           pickPeriods(storedPeriods?.quarterlyNetCash, buildNetCashPeriods(quarterlyFTS, 'quarterly')),
         // Quarterly — Cash Flow
-        quarterlyOperatingCashFlow: pickPeriods(storedPeriods?.quarterlyOperatingCashFlow, buildFTSPeriods(quarterlyFTS, 'operatingCashFlow',  'quarterly')),
-        quarterlyInvestingCashFlow: pickPeriods(storedPeriods?.quarterlyInvestingCashFlow, buildFTSPeriods(quarterlyFTS, 'investingCashFlow',  'quarterly')),
-        quarterlyFinancingCashFlow: pickPeriods(storedPeriods?.quarterlyFinancingCashFlow, buildFTSPeriods(quarterlyFTS, 'financingCashFlow',  'quarterly')),
-        quarterlyFreeCashFlow:      pickPeriods(storedPeriods?.quarterlyFreeCashFlow, buildFTSPeriods(quarterlyFTS, 'freeCashFlow',       'quarterly')),
+        quarterlyOperatingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyOperatingCashFlow, buildFTSPeriods(quarterlyFTS, 'operatingCashFlow',  'quarterly')),
+        quarterlyInvestingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyInvestingCashFlow, buildFTSPeriods(quarterlyFTS, 'investingCashFlow',  'quarterly')),
+        quarterlyFinancingCashFlow: pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFinancingCashFlow, buildFTSPeriods(quarterlyFTS, 'financingCashFlow',  'quarterly')),
+        quarterlyFreeCashFlow:      pickQuarterlyCashFlowPeriods(storedPeriods?.quarterlyFreeCashFlow, buildFTSPeriods(quarterlyFTS, 'freeCashFlow',       'quarterly')),
       });
     } catch (e) {
       console.error('Stock detail error:', e);
