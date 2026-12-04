@@ -15,20 +15,19 @@ A personal stock portfolio tracker with real-time quotes, multi-broker import, h
 ### KPI Header (always visible)
 - Total portfolio value with USD / INR / AUD toggle (live FX rates)
 - Cash balance, total unrealised gain, today's gain
-- Time-weighted YTD return (stock-only, monthly chain-linked)
 - S&P 500 YTD return for benchmark comparison
-- Privacy toggle — masks all dollar amounts across the entire app
+- Privacy toggle — masks all dollar amounts and share counts across the entire app
+- SnapTrade connection status pill (and mobile account menu)
 
 ### Overview Tab
-- Holdings table with multi-column sort, 7-day sparklines, and company logos
+- Holdings table with multi-column sort, 35-day trend sparklines, company logos, and CSV export
 - Click any ticker logo or name to jump directly to Research for that stock
-- Interactive **treemap** with three views: day change, total return, portfolio weight
+- Interactive **treemap** with three views: day change (`Day Δ`), total return (`Total Δ`), cost basis (`Invested`)
 - **Sector allocation** donut chart with hover highlights
 
 ### Transactions Tab
-- Full transaction log (buys, sells, deposits, withdrawals) with inline edit and delete
-- CSV export and import (StockPulse format)
-- Import wizard supporting eToro XLSX and IBKR Flex Query XML
+- Full transaction log (buys, sells, deposits, withdrawals) with type filters (`ALL` / `BUY` / `SELL`), ticker autocomplete search, inline edit, and delete
+- CSV export (StockPulse format) and double-confirmed log clear
 
 ### Performance Tab
 - 5 stat cards: Unrealized P/L, Total Gain %, Best Performer, Worst Performer, Portfolio Beta (weighted average)
@@ -46,16 +45,21 @@ A personal stock portfolio tracker with real-time quotes, multi-broker import, h
   - Back button to return to screeners
 
 ### Connections Tab
-- Connect brokerage accounts via **SnapTrade** OAuth (supports 50+ brokers including IBKR, Schwab, Fidelity)
-- Auto-syncs holdings on login; manual sync available
+- Connect brokerage accounts via **SnapTrade** OAuth using your own free SnapTrade API keys (supports 50+ brokers including IBKR, Schwab, Fidelity)
+- Auto-syncs holdings after OAuth return and on login if >1 hour stale; manual sync available
 - Displays connected accounts with last-sync timestamp and error state
 - SnapTrade status pill in the top bar shows connection health at a glance
+- Fallback StockPulse CSV backup import wizard
 
-### AI Insights Tab
-- Multi-session agent chat powered by **Google ADK**
-- Agents with access to live fundamentals, stock quotes, price history, and DCF modelling
-- Structured outputs: DCF result cards, portfolio risk reports rendered inline
-- Session history sidebar with per-session titles
+### Earnings Prep Tab
+- Structured pre-earnings thesis notebook organized by current holdings (plus an **Archived** section for exited tickers with saved stories)
+- Per-ticker stories capturing a title, core question, and tracked metrics (`baseline`, `whatToWatch`, `why`) stored in Firestore
+- Toggleable compiled **Markdown** reading view
+
+### Deep Dive / AI Insights (Coming Soon in UI)
+- Multi-session agent backend and UI powered by **Google ADK** (`agents/`, `InsightsTab.tsx`) are implemented in the codebase and currently gated behind a "Coming Soon" placeholder in the `Deep Dive` tab
+- Agents have access to live Yahoo Finance quotes, fundamentals, price history, Google Search, and interactive bull/base/bear DCF modelling
+- Structured outputs: DCF result cards and portfolio risk reports streamed via SSE
 
 ### Authentication
 - Google Sign-In via Firebase Auth
@@ -90,20 +94,20 @@ Browser
   │
   ▼
 Express server  (server.ts — port 3000)
-  ├── /api/stock/:ticker              → quote + 35-day price history + beta + sector
-  ├── /api/stock/detail/:ticker       → full fundamentals + financials history
+  ├── /api/stock/detail/:ticker       → full fundamentals + 15Y annual / 4Y quarterly financials
   ├── /api/stock/insights/:ticker     → analyst rating, valuation, technicals, bull/bear
-  ├── /api/stock/chart/:ticker        → OHLCV history for Research price chart
+  ├── /api/stock/chart/:ticker        → OHLCV history (with 300-day warmup for MA200)
+  ├── /api/stock/:ticker              → quote + 35-day price history + beta + sector
+  ├── /api/stock-ai/:ticker           → Gemini fallback quote
   ├── /api/screener/:screenerId       → yahoo-finance2 screener (10 results)
-  ├── /api/price-history              → monthly closes (YTD TWR computation)
   ├── /api/market/sp500-ytd           → ^GSPC YTD return
   ├── /api/market/fx-rates            → USD → INR, AUD live rates
   ├── /api/insights                   → Gemini portfolio analysis
   ├── /api/agent/session              → create ADK chat session
   ├── /api/agent/report               → portfolio risk report (SSE)
   ├── /api/agent/chat                 → agent chat turn (SSE)
-  ├── /api/import/etoro               → parse eToro XLSX
-  ├── /api/import/ibkr                → parse IBKR XML
+  ├── /api/import/etoro               → parse eToro XLSX (legacy backend route)
+  ├── /api/import/ibkr                → parse IBKR XML (legacy backend route)
   ├── /api/snaptrade/register         → register user with SnapTrade
   ├── /api/snaptrade/connect-url      → OAuth redirect URL for brokerage connection
   ├── /api/snaptrade/accounts         → fetch connected brokerage accounts
@@ -115,9 +119,13 @@ Firebase (client-side SDK)
   ├── Authentication                  → Google Sign-In
   └── Firestore
         └── /users/{uid}
-              ├── holdings/{ticker}   → shares + averagePrice
-              ├── transactions/{id}   → full transaction log
-              └── settings/portfolio  → cash balance
+              ├── holdings/{ticker}             → shares + averagePrice
+              ├── transactions/{id}             → full transaction log
+              ├── earningsStories/{id}          → earnings prep stories & metrics
+              ├── settings/portfolio            → cash balance
+              ├── settings/snaptrade            → BYO SnapTrade keys + connected accounts
+              ├── chatSessions/{id}/messages/*  → AI agent chat history
+              └── portfolioReport/{docId}       → cached AI risk report
 ```
 
 ---
@@ -160,8 +168,7 @@ GEMINI_API_KEY=your_gemini_api_key
 
 | Variable | Required | Description |
 |---|---|---|
-| `GEMINI_API_KEY` | Yes | Powers AI portfolio analysis and ADK agents |
-| `FINNHUB_API_KEY` | No | Legacy — no longer used for primary data |
+| `GEMINI_API_KEY` | Yes | Powers AI portfolio analysis, quote fallback, and ADK agents |
 
 ### Running Locally
 
@@ -172,55 +179,42 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). Sign in with Google.
 
-> **Note:** `server.ts` does not hot-reload. After any backend change, stop the process and run `npm run dev` again. The Vite frontend hot-reloads normally.
+> **Note:** `npm run dev` runs `tsx watch --exclude "src/**" server.ts` so edits to `server.ts` and `agents/` automatically restart the backend while Vite hot-reloads frontend changes in `src/`.
 
-### Production Build
+### Production Build & Deployment
 
 ```bash
 npm run build
-NODE_ENV=production npm run dev
+NODE_ENV=production npm start
 ```
 
 | Script | Description |
 |---|---|
-| `npm run dev` | Start dev server (Express + Vite, port 3000) |
+| `npm run dev` | Start dev server with backend watch + Vite HMR (port 3000) |
+| `npm start` | Start server without watch mode (`tsx server.ts`) |
 | `npm run build` | Bundle frontend to `dist/` |
 | `npm run preview` | Preview production build locally |
 | `npm run lint` | TypeScript type-check (no emit) |
 | `npm run clean` | Delete `dist/` |
 
+Production deployments run on **Google Cloud Run** (`us-west1`) via a multi-stage `Dockerfile` and automated Google Cloud Build pipeline (`cloudbuild.yaml`). See `docs/cicd-setup.md` for trigger and IAM setup.
+
 ---
 
 ## Importing Trade History
 
-Open **Transactions → Import**. Transactions from multiple sources are merged — importing IBKR after eToro combines both into one portfolio.
-
-### eToro (XLSX)
-1. eToro → Portfolio → History → ⚙ → Account Statement
-2. Set date range to your full account history and download the XLSX
-3. Upload under the **eToro** tab in the import wizard
-
-> eToro statements only include closed positions. Currently open positions must be added manually via Trade Asset.
-
-> eToro caps exports to 12 months. For older accounts, download one statement per year and upload them one at a time.
-
-### Interactive Brokers (XML Flex Query)
-1. IBKR Client Portal → Performance & Reports → Flex Queries
-2. Create an **Activity Flex Query** with the **Trades** section enabled
-3. Set Asset Category filter to **Stocks only**, output format to **XML**
-4. For multi-year accounts, run one query per year and upload each file separately
-5. For multiple IBKR accounts, include all in a single Flex Query — cross-account transfers are handled automatically
-
-**Required Trades fields:** Symbol, Date/Time, Buy/Sell, Quantity, Trade Price, Asset Category
+Primary brokerage syncing is handled via **SnapTrade** in the **Connections** tab. For manual backups, open **Connections → Or import from a StockPulse CSV backup**.
 
 ### StockPulse CSV
-Re-import a CSV previously exported from StockPulse. Use on a fresh account only — importing into an existing account will duplicate transactions.
+Re-import a CSV previously exported from StockPulse. Use on a fresh account (or after clearing your log) — importing into an existing account will duplicate transactions.
 
 ```
 date,type,ticker,shares,price
 2024-03-09T10:22:00.000Z,buy,AAPL,5,172.30
 2024-03-09T10:22:00.000Z,sell,MSFT,2,415.00
 ```
+
+> Legacy server-side parsers for eToro XLSX (`POST /api/import/etoro`) and Interactive Brokers Flex Query XML (`POST /api/import/ibkr`) remain available on the backend, though they are no longer exposed in the UI import wizard.
 
 ---
 
@@ -239,10 +233,14 @@ npx firebase deploy --only firestore:rules
 ```
 .
 ├── server.ts                        # Express server + all API routes
+├── Dockerfile                       # Multi-stage production container (Cloud Run)
+├── cloudbuild.yaml                  # Google Cloud Build CI/CD pipeline
 ├── firebase-applet-config.json      # Firebase credentials (gitignored — create manually)
+├── firestore.rules                  # Per-user Firestore security rules
+├── docs/cicd-setup.md               # Cloud Run + Cloud Build setup guide
 ├── agents/
 │   ├── index.ts                     # Google ADK agent definitions
-│   ├── tools.ts                     # Agent tool implementations (fundamentals, DCF, etc.)
+│   ├── tools.ts                     # Agent tool implementations (fundamentals, quotes, DCF)
 │   └── prompts.ts                   # Agent system prompts
 └── src/
     ├── App.tsx                      # Root: KPI header, tab routing, global state
@@ -254,21 +252,31 @@ npx firebase deploy --only firestore:rules
     ├── hooks/
     │   ├── useAuth.ts               # Firebase auth state
     │   ├── usePortfolio.ts          # Firestore CRUD: holdings, transactions, cash
+    │   ├── useEarningsStories.ts    # Firestore CRUD: earnings prep stories
+    │   ├── useSnaptrade.ts          # SnapTrade brokerage connection + sync state
     │   ├── useAgentStream.ts        # SSE stream consumer for agent responses
     │   └── useChatSessions.ts       # Chat session management
     ├── services/
     │   └── stockService.ts          # All frontend → backend market data fetches
     ├── lib/
     │   ├── utils.ts                 # cn() helper (clsx + tailwind-merge)
-    │   └── portfolio.ts             # Financial computations (YTD TWR)
+    │   └── earningsMarkdown.ts      # Compiles earnings prep stories to Markdown
     └── components/
+        ├── Sidebar.tsx              # Desktop hover-expandable left nav
+        ├── MobileBottomNav.tsx      # Mobile bottom tab bar
+        ├── AccountMenu.tsx          # Mobile avatar + sign-out dropdown
+        ├── PullToRefresh.tsx        # Touch pull-to-refresh wrapper
         ├── tabs/
         │   ├── OverviewTab.tsx      # Holdings table, treemap, sector donut
-        │   ├── TransactionsTab.tsx  # Transaction log, import/export
+        │   ├── TransactionsTab.tsx  # Transaction log, filter/search, export
         │   ├── PerformanceTab.tsx   # Stat cards, holdings table, attribution panel
         │   ├── ResearchTab.tsx      # Stock research orchestrator
-        │   ├── InsightsTab.tsx      # AI agent chat interface
-        │   └── ConnectionsTab.tsx   # SnapTrade brokerage connections
+        │   ├── ConnectionsTab.tsx   # SnapTrade brokerage connections
+        │   ├── EarningsPrepTab.tsx  # Per-ticker earnings prep hub
+        │   └── InsightsTab.tsx      # AI agent chat & report UI (parked behind Coming Soon)
+        ├── earnings-prep/
+        │   ├── TickerStoriesView.tsx # Per-ticker story list + Markdown preview
+        │   └── StoryEditor.tsx      # Create/edit story & metrics modal
         ├── research/
         │   ├── ScreenerView.tsx     # Tabbed market screeners (default idle state)
         │   ├── StockHero.tsx        # Ticker header (name, price, badges)
@@ -296,9 +304,6 @@ npx firebase deploy --only firestore:rules
 ## Known Limitations
 
 - **Yahoo Finance**: Unofficial API — not guaranteed for production use. May return incomplete data for non-US exchange tickers or during market outages.
-- **eToro open positions**: Account statements don't include currently open positions. Add them manually via Trade Asset.
-- **IBKR date range**: A single Flex Query is limited to one year. Multi-year accounts need one file per year uploaded sequentially.
-- **Equities only**: The import pipeline filters to `STK` (stock) trades. Options, futures, and crypto are excluded.
-- **YTD TWR**: Computed from monthly price snapshots. Tickers bought and fully sold within the current year (no longer in the portfolio) are excluded from the calculation as their historical prices are not retained.
+- **Equities only**: Legacy brokerage file importers filter to stock trades; options, futures, and crypto are excluded.
 - **Performance tab beta**: Yahoo Finance does not return beta for all tickers (e.g. ETFs, some foreign listings). Portfolio beta excludes holdings without beta data and is labeled accordingly.
 - **SnapTrade**: Each user brings their own free SnapTrade developer account (`clientId`/`consumerKey`), entered in the Connections tab. This keeps each user's brokerage connection quota independent rather than shared across everyone using the app. Switching keys later disconnects existing brokerage links, since SnapTrade ties registered users to the developer account that created them.

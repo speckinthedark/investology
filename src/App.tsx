@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { User } from 'firebase/auth';
 import { AnimatePresence, motion } from 'framer-motion';
 import { RefreshCw, BrainCircuit, Eye, EyeOff } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
@@ -6,6 +7,7 @@ import { Toaster, toast } from 'sonner';
 import { useAuth } from './hooks/useAuth';
 import { usePortfolio } from './hooks/usePortfolio';
 import { useEarningsStories } from './hooks/useEarningsStories';
+import { useSnapshots } from './hooks/useSnapshots';
 import { fetchStockData, fetchSP500YTD, fetchFXRates } from './services/stockService';
 
 import LoginPage from './components/LoginPage';
@@ -17,66 +19,441 @@ import PullToRefresh from './components/PullToRefresh';
 import SnaptradeStatusPill from './components/shared/SnaptradeStatusPill';
 import ConfirmDialog from './components/ConfirmDialog';
 import CashBalanceModal from './components/CashBalanceModal';
-import TransactionModal from './components/TransactionModal';
 import AssetDetailPanel from './components/AssetDetailPanel';
 import ImportGuidePanel from './components/ImportGuidePanel';
 import OverviewTab from './components/tabs/OverviewTab';
 import TransactionsTab from './components/tabs/TransactionsTab';
 import PerformanceTab from './components/tabs/PerformanceTab';
-import InsightsTab from './components/tabs/InsightsTab';
 import ResearchTab from './components/tabs/ResearchTab';
 import ConnectionsTab from './components/tabs/ConnectionsTab';
 import EarningsPrepTab from './components/tabs/EarningsPrepTab';
 import { useSnaptrade } from './hooks/useSnaptrade';
 
-import { StockData, Transaction, TransactionType } from './types';
+import { StockData, SnaptradeAccount, Transaction } from './types';
 import { cn } from './lib/utils';
-import { PrivacyContext, HIDDEN } from './contexts/PrivacyContext';
+import { PrivacyContext, usePrivacy, HIDDEN } from './contexts/PrivacyContext';
+import { CurrencyProvider, useCurrency } from './contexts/CurrencyContext';
+import { FxRates } from './lib/currency';
+import { parseUrlState, buildUrlSearch } from './lib/urlState';
+
+function getInitialNavState(): { tab: Tab; ticker: string | null; isSnaptradeReturn: boolean } {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('snaptrade_auth') === 'success') {
+    return { tab: 'connections', ticker: null, isSnaptradeReturn: true };
+  }
+  const parsed = parseUrlState(window.location.search);
+  return { tab: parsed.tab, ticker: parsed.ticker, isSnaptradeReturn: false };
+}
+
+function formatUpdatedLabel(updatedAt: Date): string {
+  const mins = Math.floor(Math.max(0, Date.now() - updatedAt.getTime()) / 60_000);
+  if (mins < 1) return 'Updated Just now';
+  if (mins < 60) return `Updated ${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Updated ${hours}h ago`;
+  return `Updated ${Math.floor(hours / 24)}d ago`;
+}
+
+interface KPIHeaderProps {
+  activeTab: Tab;
+  user: User;
+  onLogout: () => void;
+  totalPortfolioValue: number;
+  cashBalance: number;
+  totalPortfolioGain: number;
+  totalPortfolioGainPct: number;
+  totalDayChange: number;
+  totalDayChangePct: number;
+  sp500YTD: number | null;
+  isLoadingPrices: boolean;
+  pricesUpdatedAt: Date | null;
+  onToggleHidden: () => void;
+  onOpenCashModal: () => void;
+  snaptradeAccounts: SnaptradeAccount[];
+  snaptradeLastSyncedAt: string | null;
+  snaptradeIsSyncing: boolean;
+  snaptradeSyncError: boolean;
+  onNavigateToConnections: () => void;
+}
+
+function KPIHeader({
+  activeTab,
+  user,
+  onLogout,
+  totalPortfolioValue,
+  cashBalance,
+  totalPortfolioGain,
+  totalPortfolioGainPct,
+  totalDayChange,
+  totalDayChangePct,
+  sp500YTD,
+  isLoadingPrices,
+  pricesUpdatedAt,
+  onToggleHidden,
+  onOpenCashModal,
+  snaptradeAccounts,
+  snaptradeLastSyncedAt,
+  snaptradeIsSyncing,
+  snaptradeSyncError,
+  onNavigateToConnections,
+}: KPIHeaderProps) {
+  const isHidden = usePrivacy();
+  const { currency, cycleCurrency, formatMoney } = useCurrency();
+  const [, setTimeTick] = useState(0);
+
+  useEffect(() => {
+    if (!pricesUpdatedAt) return;
+    const id = window.setInterval(() => setTimeTick((t) => t + 1), 30_000);
+    return () => window.clearInterval(id);
+  }, [pricesUpdatedAt]);
+
+  const updatedLabel = pricesUpdatedAt ? formatUpdatedLabel(pricesUpdatedAt) : null;
+  const isHero = activeTab === 'overview' || activeTab === 'performance';
+
+  if (!isHero) {
+    return (
+      <div className="h-12 bg-zinc-900 border-b border-zinc-800 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
+          {isHidden ? (
+            <span className="text-sm sm:text-base font-bold text-white tabular-nums whitespace-nowrap">
+              {HIDDEN}
+            </span>
+          ) : isLoadingPrices ? (
+            <div className="h-5 w-24 rounded bg-zinc-800 animate-pulse" aria-label="Loading portfolio value" />
+          ) : (
+            <span className="text-sm sm:text-base font-bold text-white tabular-nums whitespace-nowrap truncate min-w-0">
+              {formatMoney(totalPortfolioValue)}
+            </span>
+          )}
+
+          {isLoadingPrices ? (
+            <div className="h-4 w-20 rounded bg-zinc-800 animate-pulse" aria-label="Loading today change" />
+          ) : (
+            <span
+              className={cn(
+                'text-xs font-bold tabular-nums whitespace-nowrap shrink-0',
+                totalDayChange >= 0 ? 'text-emerald-400' : 'text-rose-400',
+              )}
+            >
+              <span className="hidden sm:inline">
+                {isHidden ? HIDDEN : formatMoney(totalDayChange, { signed: true })}{' '}
+              </span>
+              ({totalDayChangePct >= 0 ? '+' : ''}{totalDayChangePct.toFixed(2)}%)
+            </span>
+          )}
+
+          <button
+            onClick={cycleCurrency}
+            className="px-1.5 py-0.5 rounded text-[9px] font-black tracking-widest text-zinc-500 hover:text-zinc-300 border border-zinc-700/60 hover:border-zinc-500 transition-colors shrink-0"
+            title="Toggle currency"
+            aria-label={`Display currency: ${currency}. Click to switch.`}
+          >
+            {currency}
+          </button>
+
+          <button
+            onClick={onToggleHidden}
+            className="p-1 text-zinc-600 hover:text-zinc-400 transition-colors shrink-0"
+            title={isHidden ? 'Show values' : 'Hide values'}
+            aria-label={isHidden ? 'Show values' : 'Hide values'}
+          >
+            {isHidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {updatedLabel && (
+            <span className="hidden sm:inline text-[11px] text-zinc-500 whitespace-nowrap tabular-nums">
+              {updatedLabel}
+            </span>
+          )}
+          <SnaptradeStatusPill
+            accounts={snaptradeAccounts}
+            lastSyncedAt={snaptradeLastSyncedAt}
+            isSyncing={snaptradeIsSyncing}
+            syncError={snaptradeSyncError}
+            onNavigateToConnections={onNavigateToConnections}
+          />
+          <div className="md:hidden">
+            <AccountMenu user={user} onLogout={onLogout} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative bg-zinc-900 border-b border-zinc-800 px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0">
+      <div className="absolute top-3 right-4 sm:right-6 flex items-center gap-2">
+        {updatedLabel && (
+          <span className="hidden sm:inline text-[11px] text-zinc-500 whitespace-nowrap tabular-nums">
+            {updatedLabel}
+          </span>
+        )}
+        <SnaptradeStatusPill
+          accounts={snaptradeAccounts}
+          lastSyncedAt={snaptradeLastSyncedAt}
+          isSyncing={snaptradeIsSyncing}
+          syncError={snaptradeSyncError}
+          onNavigateToConnections={onNavigateToConnections}
+        />
+        <div className="md:hidden">
+          <AccountMenu user={user} onLogout={onLogout} />
+        </div>
+      </div>
+      <div>
+        <div className="text-xs font-bold uppercase tracking-widest text-zinc-500 mb-1 pr-20 sm:pr-44">
+          Total Portfolio Value
+        </div>
+        <div className="flex items-center gap-2 mb-3 sm:mb-4">
+          {isHidden ? (
+            <div className="text-3xl sm:text-6xl font-light tracking-tighter text-white tabular-nums">
+              {HIDDEN}
+            </div>
+          ) : isLoadingPrices ? (
+            <div
+              className="h-9 sm:h-[60px] w-48 sm:w-72 rounded-lg bg-zinc-800 animate-pulse"
+              aria-label="Loading total portfolio value"
+            />
+          ) : (
+            <div className="text-3xl sm:text-6xl font-light tracking-tighter text-white tabular-nums">
+              {formatMoney(totalPortfolioValue)}
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 shrink-0 self-end mb-1 sm:mb-2">
+            <button
+              onClick={cycleCurrency}
+              className="px-1.5 py-0.5 rounded text-[9px] font-black tracking-widest text-zinc-500 hover:text-zinc-300 border border-zinc-700/60 hover:border-zinc-500 transition-colors"
+              title="Toggle currency"
+              aria-label={`Display currency: ${currency}. Click to switch.`}
+            >
+              {currency}
+            </button>
+            <button
+              onClick={onToggleHidden}
+              className="p-1.5 text-zinc-600 hover:text-zinc-400 transition-colors"
+              title={isHidden ? 'Show values' : 'Hide values'}
+              aria-label={isHidden ? 'Show values' : 'Hide values'}
+            >
+              {isHidden ? <EyeOff className="w-4 h-4 sm:w-5 sm:h-5" /> : <Eye className="w-4 h-4 sm:w-5 sm:h-5" />}
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-4 overflow-x-auto md:overflow-visible md:flex-wrap md:gap-8 [-webkit-overflow-scrolling:touch] no-scrollbar">
+          <button
+            onClick={onOpenCashModal}
+            className="text-left hover:bg-zinc-800/50 rounded-lg transition-colors px-2 py-1 -mx-2 -my-1 shrink-0"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">Cash</div>
+            <div className="text-base font-black text-blue-400 tabular-nums">
+              {isHidden ? HIDDEN : formatMoney(cashBalance)}
+            </div>
+          </button>
+          <div className="shrink-0">
+            <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">Total Gain</div>
+            {isLoadingPrices ? (
+              <div className="h-6 w-36 rounded bg-zinc-800 animate-pulse" aria-label="Loading total gain" />
+            ) : (
+              <div className={cn('text-base font-black tabular-nums', totalPortfolioGain >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                {isHidden ? HIDDEN : formatMoney(totalPortfolioGain, { signed: true })}
+                {' '}({totalPortfolioGainPct >= 0 ? '+' : ''}{totalPortfolioGainPct.toFixed(2)}%)
+              </div>
+            )}
+          </div>
+          <div className="shrink-0">
+            <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">Today</div>
+            {isLoadingPrices ? (
+              <div className="h-6 w-32 rounded bg-zinc-800 animate-pulse" aria-label="Loading today change" />
+            ) : (
+              <div className={cn('text-base font-black tabular-nums', totalDayChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                {isHidden ? HIDDEN : formatMoney(totalDayChange, { signed: true })}
+                {' '}({totalDayChangePct >= 0 ? '+' : ''}{totalDayChangePct.toFixed(2)}%)
+              </div>
+            )}
+          </div>
+          {sp500YTD !== null && (
+            <div className="shrink-0">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">S&amp;P 500 YTD</div>
+              <div className={cn('text-base font-black tabular-nums', sp500YTD >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                {`${sp500YTD >= 0 ? '+' : ''}${sp500YTD.toFixed(2)}%`}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const { user, isReady, login, logout } = useAuth();
-  const { holdings, transactions, cashBalance, firestoreError, setCashBalance, addTransaction, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
+  const { holdings, transactions, cashBalance, firestoreError, setCashBalance, bulkImportTransactions, deleteTransaction, deleteHolding, clearAllTransactions } = usePortfolio(user);
   const { stories, saveStory, deleteStory } = useEarningsStories(user);
   const snaptrade = useSnaptrade(user);
+  const { snapshots, isLoading: isSnapshotsLoading, isCapturing: isCapturingSnapshot, captureSnapshot } = useSnapshots(user);
 
+  const [initialNav] = useState(getInitialNavState);
   const [stockPrices, setStockPrices] = useState<Record<string, StockData>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState<Tab>('overview');
+  const [hasLoadedPrices, setHasLoadedPrices] = useState(false);
+  const [pricesUpdatedAt, setPricesUpdatedAt] = useState<Date | null>(null);
+  const [activeTab, setActiveTab] = useState<Tab>(initialNav.tab);
 
   const [isHidden, setIsHidden] = useState(false);
-  const [researchTicker, setResearchTicker] = useState<string | null>(null);
+  const [researchTicker, setResearchTicker] = useState<string | null>(initialNav.ticker);
   const [sp500YTD, setSP500YTD] = useState<number | null>(null);
-  const [currency, setCurrency] = useState<'USD' | 'INR' | 'AUD'>('USD');
-  const [fxRates, setFxRates] = useState<{ INR: number | null; AUD: number | null }>({ INR: null, AUD: null });
+  const [fxRates, setFxRates] = useState<FxRates>({ INR: null, AUD: null });
   const [showCashModal, setShowCashModal] = useState(false);
-  const [modal, setModal] = useState<{ open: boolean; type: TransactionType; editing?: Transaction }>({ open: false, type: 'buy' });
   const [confirmAction, setConfirmAction] = useState<{ message: string; onConfirm: () => void } | null>(null);
   const [selectedAsset, setSelectedAsset] = useState<string | null>(null);
   const [showImportGuide, setShowImportGuide] = useState(false);
-  const pendingSnaptradeAuth = useRef(false);
+
+  const pendingSnaptradeAuth = useRef(initialNav.isSnaptradeReturn);
+  const holdingsRef = useRef(holdings);
+  holdingsRef.current = holdings;
+  const attemptedTickersRef = useRef<Set<string>>(new Set());
+  const refreshSessionRef = useRef(0);
+  const inFlightRefreshCountRef = useRef(0);
+  const prevUidRef = useRef<string | null>(user?.uid ?? null);
+
+  const navigate = useCallback((nextTab: Tab, nextTicker: string | null = null, replace = false) => {
+    const normalizedTicker = nextTab === 'research' ? (nextTicker?.trim().toUpperCase() || null) : null;
+    setActiveTab(nextTab);
+    setResearchTicker(normalizedTicker);
+
+    const targetSearch = buildUrlSearch(nextTab, normalizedTicker);
+    if (targetSearch !== window.location.search) {
+      const nextUrl = `${window.location.pathname}${targetSearch}`;
+      if (replace) {
+        history.replaceState(null, '', nextUrl);
+      } else {
+        history.pushState(null, '', nextUrl);
+      }
+    }
+  }, []);
+
+  const refreshPrices = useCallback(async (tickersToFetch?: string[]) => {
+    const isManual = tickersToFetch === undefined;
+    const rawTargets = isManual ? holdingsRef.current.map((h) => h.ticker) : tickersToFetch;
+    const uniqueTargets = [...new Set(rawTargets)];
+
+    if (isManual) {
+      attemptedTickersRef.current.clear();
+    }
+    uniqueTargets.forEach((t) => attemptedTickersRef.current.add(t));
+
+    if (uniqueTargets.length === 0) return;
+
+    const sessionId = refreshSessionRef.current;
+    inFlightRefreshCountRef.current += 1;
+    setIsRefreshing(true);
+
+    try {
+      const results = await Promise.allSettled(
+        uniqueTargets.map((ticker) => fetchStockData(ticker).then((data) => [ticker, data] as const)),
+      );
+      if (sessionId !== refreshSessionRef.current) return;
+
+      const nextEntries: Record<string, StockData> = {};
+      const failedTickers: string[] = [];
+
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          const [ticker, data] = res.value;
+          nextEntries[ticker] = data;
+        } else {
+          failedTickers.push(uniqueTargets[idx]);
+        }
+      });
+
+      if (Object.keys(nextEntries).length > 0) {
+        setStockPrices((prev) => ({ ...prev, ...nextEntries }));
+        setPricesUpdatedAt(new Date());
+      }
+
+      if (failedTickers.length > 0) {
+        const preview = failedTickers.slice(0, 3).join(', ');
+        const extra = failedTickers.length > 3 ? ` and ${failedTickers.length - 3} more` : '';
+        toast.warning(`Failed to refresh: ${preview}${extra}`);
+      }
+    } finally {
+      if (sessionId === refreshSessionRef.current) {
+        inFlightRefreshCountRef.current = Math.max(0, inFlightRefreshCountRef.current - 1);
+        if (inFlightRefreshCountRef.current === 0) {
+          setIsRefreshing(false);
+          setHasLoadedPrices(true);
+        }
+      }
+    }
+  }, []);
+
+  const handleManualRefresh = useCallback(() => {
+    void refreshPrices();
+  }, [refreshPrices]);
 
   useEffect(() => {
-    if (holdings.length > 0 && Object.keys(stockPrices).length === 0) {
-      refreshPrices();
+    const currentUid = user?.uid ?? null;
+    if (prevUidRef.current === currentUid) return;
+    prevUidRef.current = currentUid;
+    refreshSessionRef.current += 1;
+    inFlightRefreshCountRef.current = 0;
+    attemptedTickersRef.current.clear();
+    setStockPrices({});
+    setHasLoadedPrices(false);
+    setPricesUpdatedAt(null);
+    setIsRefreshing(false);
+  }, [user?.uid]);
+
+  useEffect(() => {
+    const currentTickers = new Set(holdings.map((h) => h.ticker));
+    for (const ticker of attemptedTickersRef.current) {
+      if (!currentTickers.has(ticker)) {
+        attemptedTickersRef.current.delete(ticker);
+      }
     }
+
+    if (!user || holdings.length === 0) {
+      setHasLoadedPrices(false);
+      return;
+    }
+
+    const missing = holdings
+      .map((h) => h.ticker)
+      .filter((t) => !stockPrices[t] && !attemptedTickersRef.current.has(t));
+
+    if (missing.length > 0) {
+      void refreshPrices(missing);
+    } else if (inFlightRefreshCountRef.current === 0) {
+      setHasLoadedPrices(true);
+    }
+  // Only re-evaluate missing quotes when holdings or user changes
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [holdings]);
+  }, [holdings, user?.uid, refreshPrices]);
 
   useEffect(() => { fetchSP500YTD().then(setSP500YTD); }, []);
   useEffect(() => { fetchFXRates().then(setFxRates); }, []);
 
-  // Detect OAuth redirect back from SnapTrade portal — set flag immediately, flush when credentials load
+  // Normalize OAuth redirect URL back from SnapTrade portal while preserving pending auth flag
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('snaptrade_auth') === 'success') {
-      history.replaceState(null, '', window.location.pathname);
-      setActiveTab('connections');
-      pendingSnaptradeAuth.current = true;
+    if (initialNav.isSnaptradeReturn) {
+      const targetUrl = window.location.pathname + buildUrlSearch('connections', null);
+      if (window.location.pathname + window.location.search !== targetUrl) {
+        history.replaceState(null, '', targetUrl);
+      }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialNav.isSnaptradeReturn]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const parsed = parseUrlState(window.location.search);
+      setActiveTab(parsed.tab);
+      setResearchTicker(parsed.ticker);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const syncFromSnaptrade = async (txs: Omit<import('./types').Transaction, 'id'>[]) => {
+  const syncFromSnaptrade = async (txs: Omit<Transaction, 'id'>[]) => {
     await clearAllTransactions();
     await bulkImportTransactions(txs);
   };
@@ -98,19 +475,6 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snaptrade.credentials]);
 
-  const refreshPrices = async () => {
-    if (holdings.length === 0) return;
-    setIsRefreshing(true);
-    try {
-      const entries = await Promise.all(holdings.map((h) => fetchStockData(h.ticker).then((d) => [h.ticker, d] as const)));
-      setStockPrices(Object.fromEntries(entries));
-    } catch (e) {
-      toast.error('Failed to refresh prices');
-    } finally {
-      setIsRefreshing(false);
-    }
-  };
-
   const totalValue = holdings.reduce((acc, h) => acc + h.shares * (stockPrices[h.ticker]?.price ?? h.averagePrice), 0);
   const totalPortfolioValue = totalValue + cashBalance;
   const totalCostBasis = holdings.reduce((acc, h) => acc + h.shares * h.averagePrice, 0);
@@ -118,6 +482,7 @@ export default function App() {
   const totalPortfolioGainPct = totalCostBasis > 0 ? (totalPortfolioGain / totalCostBasis) * 100 : 0;
   const totalDayChange = holdings.reduce((acc, h) => acc + h.shares * (stockPrices[h.ticker]?.change ?? 0), 0);
   const totalDayChangePct = totalPortfolioValue - totalDayChange > 0 ? (totalDayChange / (totalPortfolioValue - totalDayChange)) * 100 : 0;
+  const isInitialPricesLoading = holdings.length > 0 && !hasLoadedPrices;
 
   const connectionStatus: 'connected' | 'error' | 'disconnected' = snaptrade.syncError
     ? 'error'
@@ -138,9 +503,6 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
   };
-
-  const openModal = (type: TransactionType, editing?: Transaction) => setModal({ open: true, type, editing });
-  const closeModal = () => setModal({ open: false, type: 'buy' });
 
   const handleDeleteTransaction = (id: string, ticker: string) => {
     setConfirmAction({
@@ -179,17 +541,18 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+    <CurrencyProvider fxRates={fxRates}>
     <PrivacyContext.Provider value={isHidden}>
       <div className="grid grid-cols-1 md:grid-cols-[64px_1fr] grid-rows-1 h-dvh">
         <Toaster position="top-center" theme="dark" richColors />
 
         <Sidebar
           activeTab={activeTab}
-          onTabChange={setActiveTab}
+          onTabChange={(tab) => navigate(tab, null)}
           onLogout={logout}
           user={user}
           isRefreshing={isRefreshing}
-          onRefresh={refreshPrices}
+          onRefresh={handleManualRefresh}
           connectionStatus={connectionStatus}
         />
 
@@ -202,87 +565,28 @@ export default function App() {
             </div>
           )}
 
-          {/* Persistent KPI header */}
-          <div className="relative bg-zinc-900 border-b border-zinc-800 px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0">
-            <div className="absolute top-3 right-4 sm:right-6 flex items-center gap-2">
-              <SnaptradeStatusPill
-                accounts={snaptrade.accounts}
-                lastSyncedAt={snaptrade.lastSyncedAt}
-                isSyncing={snaptrade.isSyncing}
-                syncError={snaptrade.syncError}
-                onNavigateToConnections={() => setActiveTab('connections')}
-              />
-              <div className="md:hidden">
-                <AccountMenu user={user} onLogout={logout} />
-              </div>
-            </div>
-            <div>
-              <div className="text-xs font-bold uppercase tracking-widest text-zinc-500 mb-1">Total Portfolio Value</div>
-              <div className="flex items-center gap-2 mb-3 sm:mb-4">
-                <div className="text-3xl sm:text-6xl font-light tracking-tighter text-white">
-                  {isHidden ? HIDDEN : (() => {
-                    const rate = currency === 'INR' ? fxRates.INR : currency === 'AUD' ? fxRates.AUD : 1;
-                    if (rate == null) return `$${totalPortfolioValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-                    const converted = totalPortfolioValue * rate;
-                    if (currency === 'INR') return `₹${converted.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-                    if (currency === 'AUD') return `A$${converted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-                    return `$${converted.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-                  })()}
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0 self-end mb-1 sm:mb-2">
-                  <button
-                    onClick={() => setCurrency((c) => c === 'USD' ? 'INR' : c === 'INR' ? 'AUD' : 'USD')}
-                    className="px-1.5 py-0.5 rounded text-[9px] font-black tracking-widest text-zinc-500 hover:text-zinc-300 border border-zinc-700/60 hover:border-zinc-500 transition-colors"
-                    title="Toggle currency"
-                  >
-                    {currency}
-                  </button>
-                  <button
-                    onClick={() => setIsHidden((h) => !h)}
-                    className="p-1.5 text-zinc-600 hover:text-zinc-400 transition-colors"
-                    title={isHidden ? 'Show values' : 'Hide values'}
-                  >
-                    {isHidden ? <EyeOff className="w-4 h-4 sm:w-5 sm:h-5" /> : <Eye className="w-4 h-4 sm:w-5 sm:h-5" />}
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center gap-4 overflow-x-auto md:overflow-visible md:flex-wrap md:gap-8 [-webkit-overflow-scrolling:touch] no-scrollbar">
-                <button
-                  onClick={() => setShowCashModal(true)}
-                  className="text-left hover:bg-zinc-800/50 rounded-lg transition-colors px-2 py-1 -mx-2 -my-1 shrink-0"
-                >
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">Cash</div>
-                  <div className="text-base font-black text-blue-400">
-                    {isHidden ? HIDDEN : `$${cashBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
-                  </div>
-                </button>
-                <div className="shrink-0">
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">Total Gain</div>
-                  <div className={cn('text-base font-black', totalPortfolioGain >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                    {isHidden
-                      ? HIDDEN
-                      : `${totalPortfolioGain >= 0 ? '+' : ''}$${Math.abs(totalPortfolioGain).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${totalPortfolioGainPct.toFixed(2)}%)`}
-                  </div>
-                </div>
-                <div className="shrink-0">
-                  <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">Today</div>
-                  <div className={cn('text-base font-black', totalDayChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                    {isHidden
-                      ? HIDDEN
-                      : `${totalDayChange >= 0 ? '+' : ''}$${Math.abs(totalDayChange).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${totalDayChangePct.toFixed(2)}%)`}
-                  </div>
-                </div>
-                {sp500YTD !== null && (
-                  <div className="shrink-0">
-                    <div className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 mb-0.5">S&amp;P 500 YTD</div>
-                    <div className={cn('text-base font-black', sp500YTD >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                      {`${sp500YTD >= 0 ? '+' : ''}${sp500YTD.toFixed(2)}%`}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          {/* Adaptive KPI header */}
+          <KPIHeader
+            activeTab={activeTab}
+            user={user}
+            onLogout={logout}
+            totalPortfolioValue={totalPortfolioValue}
+            cashBalance={cashBalance}
+            totalPortfolioGain={totalPortfolioGain}
+            totalPortfolioGainPct={totalPortfolioGainPct}
+            totalDayChange={totalDayChange}
+            totalDayChangePct={totalDayChangePct}
+            sp500YTD={sp500YTD}
+            isLoadingPrices={isInitialPricesLoading}
+            pricesUpdatedAt={pricesUpdatedAt}
+            onToggleHidden={() => setIsHidden((h) => !h)}
+            onOpenCashModal={() => setShowCashModal(true)}
+            snaptradeAccounts={snaptrade.accounts}
+            snaptradeLastSyncedAt={snaptrade.lastSyncedAt}
+            snaptradeIsSyncing={snaptrade.isSyncing}
+            snaptradeSyncError={snaptrade.syncError}
+            onNavigateToConnections={() => navigate('connections', null)}
+          />
 
           {/* Scrollable tab content */}
           <PullToRefresh
@@ -290,7 +594,7 @@ export default function App() {
               'flex-1 min-h-0 custom-scrollbar pb-16 md:pb-0 overflow-y-auto',
               activeTab === 'research' && 'lg:overflow-hidden'
             )}
-            onRefresh={refreshPrices}
+            onRefresh={handleManualRefresh}
             isRefreshing={isRefreshing}
             disabled={!['overview', 'transactions', 'performance'].includes(activeTab)}
           >
@@ -309,15 +613,16 @@ export default function App() {
                     stockPrices={stockPrices}
                     cashBalance={cashBalance}
                     totalPortfolioValue={totalPortfolioValue}
+                    isInitialPricesLoading={isInitialPricesLoading}
                     onDeleteHolding={handleDeleteHolding}
                     onSelectAsset={setSelectedAsset}
-                    onResearchTicker={(ticker) => { setResearchTicker(ticker); setActiveTab('research'); }}
+                    onResearchTicker={(ticker) => navigate('research', ticker)}
+                    onNavigateToConnections={() => navigate('connections', null)}
                   />
                 )}
                 {activeTab === 'transactions' && (
                   <TransactionsTab
                     transactions={transactions}
-                    onEdit={(tx) => openModal(tx.type, tx)}
                     onDelete={handleDeleteTransaction}
                     onExport={handleExport}
                     onClearAll={handleClearAll}
@@ -329,6 +634,12 @@ export default function App() {
                     stockPrices={stockPrices}
                     totalStockValue={totalValue}
                     totalCostBasis={totalCostBasis}
+                    snapshots={snapshots}
+                    isSnapshotsLoading={isSnapshotsLoading}
+                    isCapturingSnapshot={isCapturingSnapshot}
+                    onCaptureSnapshot={captureSnapshot}
+                    onResearchTicker={(ticker) => navigate('research', ticker)}
+                    isInitialPricesLoading={isInitialPricesLoading}
                   />
                 )}
                 {activeTab === 'deep-dive' && (
@@ -364,7 +675,7 @@ export default function App() {
                   <ResearchTab
                     holdings={holdings}
                     initialTicker={researchTicker}
-                    onInitialTickerConsumed={() => setResearchTicker(null)}
+                    onTickerChange={(ticker) => navigate('research', ticker)}
                   />
                 )}
                 {activeTab === 'connections' && (
@@ -397,18 +708,9 @@ export default function App() {
 
         <MobileBottomNav
           activeTab={activeTab}
-          onTabChange={setActiveTab}
+          onTabChange={(tab) => navigate(tab, null)}
           connectionStatus={connectionStatus}
         />
-
-        {modal.open && (
-          <TransactionModal
-            initialType={modal.type}
-            editingTransaction={modal.editing}
-            onSubmit={addTransaction}
-            onClose={closeModal}
-          />
-        )}
 
         {confirmAction && (
           <ConfirmDialog
@@ -445,6 +747,7 @@ export default function App() {
         )}
       </div>
     </PrivacyContext.Provider>
+    </CurrencyProvider>
     </ErrorBoundary>
   );
 }

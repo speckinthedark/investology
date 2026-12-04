@@ -1,0 +1,60 @@
+import type { Tab } from '../components/Sidebar';
+
+export const VALID_TABS: readonly Tab[] = [
+  'overview',
+  'transactions',
+  'performance',
+  'deep-dive',
+  'research',
+  'connections',
+  'earnings-prep',
+] as const;
+
+export type UrlState = {
+  tab: Tab;
+  ticker: string | null;
+};
+
+function isValidTab(value: string | null): value is Tab {
+  return value !== null && (VALID_TABS as readonly string[]).includes(value);
+}
+
+/**
+ * Parses URL search parameters into a validated tab and optional research ticker.
+ */
+export function parseUrlState(search: string): UrlState {
+  const params = new URLSearchParams(search);
+  const rawTab = params.get('tab');
+  const tab: Tab = isValidTab(rawTab) ? rawTab : 'overview';
+
+  if (tab !== 'research') {
+    return { tab, ticker: null };
+  }
+
+  const rawTicker = params.get('ticker')?.trim() ?? '';
+  return {
+    tab,
+    ticker: rawTicker ? rawTicker.toUpperCase() : null,
+  };
+}
+
+/**
+ * Serializes active tab and research ticker into a URL search string.
+ */
+export function buildUrlSearch(tab: Tab, ticker: string | null): string {
+  if (tab === 'overview') {
+    return '';
+  }
+
+  const params = new URLSearchParams();
+  params.set('tab', tab);
+
+  if (tab === 'research') {
+    const normalized = ticker?.trim().toUpperCase();
+    if (normalized) {
+      params.set('ticker', normalized);
+    }
+  }
+
+  return `?${params.toString()}`;
+}

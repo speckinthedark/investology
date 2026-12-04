@@ -8,21 +8,23 @@ import { Download, Trash2, Search, ArrowUpDown, ChevronUp, ChevronDown, PieChart
 import { format } from 'date-fns';
 import { Holding, StockData, SortConfig } from '../../types';
 import { cn } from '../../lib/utils';
+import { getSectorColor } from '../../lib/sectorColors';
 import { usePrivacy, HIDDEN } from '../../contexts/PrivacyContext';
+import { useCurrency } from '../../contexts/CurrencyContext';
 
 interface Props {
   holdings: Holding[];
   stockPrices: Record<string, StockData>;
   cashBalance: number;
   totalPortfolioValue: number;
+  isInitialPricesLoading?: boolean;
   onDeleteHolding: (ticker: string) => void;
   onSelectAsset: (ticker: string) => void;
   onResearchTicker: (ticker: string) => void;
+  onNavigateToConnections: () => void;
 }
 
 type TreemapView = 'day' | 'total' | 'invested';
-
-const SECTOR_COLORS = ['#60a5fa', '#818cf8', '#c084fc', '#2dd4bf', '#4ade80', '#a3e635', '#fbbf24', '#f87171', '#94a3b8', '#fb923c', '#e879f9', '#38bdf8'];
 
 const getReturnColor = (change: number) => {
   if (change <= -3)  return '#7f1d1d';
@@ -43,17 +45,30 @@ const getInvestedColor = (sharePct: number) => {
 };
 
 const TreemapCell = (props: any) => {
-  const { x, y, width, height, name, sector, view } = props;
+  const { x, y, width, height, name, sector, view, onSelectTicker } = props;
   const change: number = props.change ?? 0;
   if (!name) return null;
 
+  const isClickable = name !== 'CASH' && typeof onSelectTicker === 'function';
   const bg = view === 'invested' ? getInvestedColor(change) : getReturnColor(change);
   const label = view === 'invested'
     ? `${change.toFixed(1)}%`
     : `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`;
 
   return (
-    <g>
+    <g
+      className={isClickable ? 'cursor-pointer hover:opacity-90 transition-opacity' : 'cursor-default'}
+      onClick={isClickable ? () => onSelectTicker(name) : undefined}
+      role={isClickable ? 'button' : undefined}
+      tabIndex={isClickable ? 0 : undefined}
+      aria-label={isClickable ? `Research ${name}` : undefined}
+      onKeyDown={isClickable ? (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelectTicker(name);
+        }
+      } : undefined}
+    >
       <rect
         x={x + 1} y={y + 1}
         width={Math.max(0, width - 2)} height={Math.max(0, height - 2)}
@@ -73,7 +88,7 @@ const TreemapCell = (props: any) => {
             </div>
             {height > 44 && (
               <div className="flex justify-end">
-                <div className="font-mono text-[9px] font-bold bg-black/25 px-1.5 py-0.5 rounded">
+                <div className="font-mono tabular-nums text-[9px] font-bold bg-black/25 px-1.5 py-0.5 rounded">
                   {label}
                 </div>
               </div>
@@ -103,8 +118,9 @@ const INVESTED_LEGEND = [
   { label: '>30%', color: '#60a5fa' },
 ];
 
-export default function OverviewTab({ holdings, stockPrices, cashBalance, totalPortfolioValue, onDeleteHolding, onSelectAsset, onResearchTicker }: Props) {
+export default function OverviewTab({ holdings, stockPrices, cashBalance, totalPortfolioValue, isInitialPricesLoading, onDeleteHolding, onSelectAsset, onResearchTicker, onNavigateToConnections }: Props) {
   const isHidden = usePrivacy();
+  const { formatMoney } = useCurrency();
   const [treemapView, setTreemapView] = useState<TreemapView>('day');
   const [sortConfig, setSortConfig] = useState<SortConfig>({ key: 'marketValue', direction: 'desc' });
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
@@ -270,7 +286,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                 dataKey="value"
                 aspectRatio={16 / 9}
                 stroke="#09090b"
-                content={(props: any) => <TreemapCell {...props} view={treemapView} />}
+                content={(props: any) => <TreemapCell {...props} view={treemapView} onSelectTicker={onResearchTicker} />}
               >
                 <Tooltip
                   content={({ active, payload }) => {
@@ -293,30 +309,30 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                             <>
                               <div className="flex justify-between gap-6">
                                 <span className="text-zinc-500 uppercase tracking-widest">Cost Basis</span>
-                                <span className="font-mono font-bold">{isHidden ? HIDDEN : `$${dCostBasis.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
+                                <span className="font-mono tabular-nums font-bold">{isHidden ? HIDDEN : formatMoney(dCostBasis)}</span>
                               </div>
                               <div className="flex justify-between gap-6">
                                 <span className="text-zinc-500 uppercase tracking-widest">Market Val</span>
-                                <span className="font-mono font-bold">{isHidden ? HIDDEN : `$${d.marketValue?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
+                                <span className="font-mono tabular-nums font-bold">{isHidden ? HIDDEN : formatMoney(d.marketValue ?? 0)}</span>
                               </div>
                               <div className="flex justify-between gap-6 pt-1 border-t border-zinc-700">
                                 <span className="text-zinc-500 uppercase tracking-widest">% Invested</span>
-                                <span className="font-mono font-bold text-blue-400">{isHidden ? HIDDEN : `${dInvestedShare.toFixed(2)}%`}</span>
+                                <span className="font-mono tabular-nums font-bold text-blue-400">{`${dInvestedShare.toFixed(2)}%`}</span>
                               </div>
                             </>
                           ) : (
                             <>
                               <div className="flex justify-between gap-6">
                                 <span className="text-zinc-500 uppercase tracking-widest">Value</span>
-                                <span className="font-mono font-bold">{isHidden ? HIDDEN : `$${dValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
+                                <span className="font-mono tabular-nums font-bold">{isHidden ? HIDDEN : formatMoney(dValue)}</span>
                               </div>
                               <div className="flex justify-between gap-6">
                                 <span className="text-zinc-500 uppercase tracking-widest">Portfolio</span>
-                                <span className="font-mono font-bold text-blue-400">{isHidden ? HIDDEN : `${dShare.toFixed(2)}%`}</span>
+                                <span className="font-mono tabular-nums font-bold text-blue-400">{`${dShare.toFixed(2)}%`}</span>
                               </div>
                               <div className="flex justify-between gap-6 pt-1 border-t border-zinc-700">
                                 <span className="text-zinc-500 uppercase tracking-widest">{treemapView === 'day' ? 'Day Δ' : 'Total Δ'}</span>
-                                <span className={cn('font-mono font-bold', dChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                                <span className={cn('font-mono tabular-nums font-bold', dChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
                                   {dChange >= 0 ? '+' : ''}{dChange.toFixed(2)}%
                                 </span>
                               </div>
@@ -381,8 +397,8 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                           },
                         } as any)}
                       >
-                        {filteredSectors.map((_, i) => (
-                          <Cell key={i} fill={SECTOR_COLORS[i % SECTOR_COLORS.length]} />
+                        {filteredSectors.map((s) => (
+                          <Cell key={s.name} fill={getSectorColor(s.name)} />
                         ))}
                       </Pie>
                     </PieChart>
@@ -390,7 +406,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                   {/* Center label */}
                   <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                     <div className="text-[9px] font-bold uppercase tracking-[0.18em] text-zinc-500">Sectors</div>
-                    <div className="text-5xl font-light text-white leading-none mt-0.5">{filteredSectors.length}</div>
+                    <div className="text-5xl font-light text-white leading-none mt-0.5 tabular-nums">{filteredSectors.length}</div>
                   </div>
                 </div>
 
@@ -413,7 +429,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                           <div className="flex items-center gap-3 min-w-0">
                             <div
                               className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: SECTOR_COLORS[i % SECTOR_COLORS.length] }}
+                              style={{ backgroundColor: getSectorColor(s.name) }}
                             />
                             <span className={cn(
                               'text-[10px] font-bold uppercase tracking-widest truncate transition-colors duration-150',
@@ -423,7 +439,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                             </span>
                           </div>
                           <span className={cn(
-                            'font-mono text-[11px] font-bold shrink-0 ml-6 transition-colors duration-150',
+                            'font-mono tabular-nums text-[11px] font-bold shrink-0 ml-6 transition-colors duration-150',
                             isActive ? 'text-white' : 'text-zinc-500',
                           )}>
                             {pct}%
@@ -459,7 +475,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
               <Download className="w-3.5 h-3.5" />
               Export
             </button>
-            <span className="text-xs font-bold uppercase tracking-widest text-zinc-500">{holdings.length} Positions</span>
+            <span className="text-xs font-bold uppercase tracking-widest text-zinc-500 tabular-nums">{holdings.length} Positions</span>
           </div>
         </div>
 
@@ -476,7 +492,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                   { key: 'marketValue', label: 'Mkt Value' },
                   { key: 'share',       label: '% Share' },
                   { key: 'gain',        label: 'Gain / Loss' },
-                  { key: null,          label: '21D Trend' },
+                  { key: null,          label: '35D Trend' },
                   { key: null,          label: '' },
                 ].map(({ key, label }, i) => (
                   <th
@@ -494,6 +510,7 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
             <tbody className="divide-y divide-zinc-800">
               {sortedHoldings.map((h) => {
                 const p = stockPrices[h.ticker];
+                const isLoadingRow = Boolean(isInitialPricesLoading && !p);
                 const avgPrice = h.averagePrice ?? 0;
                 const price = p?.price ?? avgPrice;
                 const shares = h.shares ?? 0;
@@ -508,78 +525,126 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
                 return (
                   <tr key={h.ticker} className="hover:bg-zinc-800/40 transition-colors group">
                     <td className="px-6 py-5">
-                      <div
-                        className="flex items-center gap-3 cursor-pointer group/ticker"
+                      <button
+                        type="button"
+                        className="flex items-center gap-3 cursor-pointer group/ticker text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60 rounded-lg"
                         onClick={() => onResearchTicker(h.ticker)}
                       >
                         <TickerLogo ticker={h.ticker} size="circle" />
                         <div className="font-black text-base tracking-tighter text-white group-hover/ticker:text-blue-400 transition-colors">{h.ticker}</div>
-                      </div>
+                      </button>
                     </td>
                     <td className="px-6 py-5">
                       <span className="text-xs font-bold text-zinc-500 uppercase tracking-wide">{p?.sector ?? '—'}</span>
                     </td>
                     <td className="px-6 py-5">
-                      <div className="font-mono text-sm text-white">${price.toFixed(2)}</div>
-                      {p && (
-                        <div className={cn('text-[10px] font-bold', dayChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                          {dayChange >= 0 ? '+' : ''}{dayChange.toFixed(2)} ({dayChangePct.toFixed(2)}%)
+                      {isLoadingRow ? (
+                        <div className="space-y-1.5" aria-label={`Loading ${h.ticker} price`}>
+                          <div className="h-4 w-16 rounded bg-zinc-800 animate-pulse" />
+                          <div className="h-3 w-20 rounded bg-zinc-800/70 animate-pulse" />
                         </div>
+                      ) : (
+                        <>
+                          <div className="font-mono tabular-nums text-sm text-white">${price.toFixed(2)}</div>
+                          {p && (
+                            <div className={cn('text-[10px] font-bold tabular-nums', dayChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                              {dayChange >= 0 ? '+' : ''}{dayChange.toFixed(2)} ({dayChangePct.toFixed(2)}%)
+                            </div>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="px-6 py-5">
-                      <div className="font-mono text-sm text-white">{isHidden ? HIDDEN : shares.toFixed(2)}</div>
+                      <div className="font-mono tabular-nums text-sm text-white">{isHidden ? HIDDEN : shares.toFixed(2)}</div>
                     </td>
                     <td className="px-6 py-5">
-                      <div className="font-mono text-sm text-white">${avgPrice.toFixed(2)}</div>
+                      <div className="font-mono tabular-nums text-sm text-white">${avgPrice.toFixed(2)}</div>
                     </td>
                     <td className="px-6 py-5">
-                      <div className="font-mono text-sm font-bold text-white">{isHidden ? HIDDEN : `$${mv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</div>
+                      {isHidden ? (
+                        <div className="font-mono tabular-nums text-sm font-bold text-white">{HIDDEN}</div>
+                      ) : isLoadingRow ? (
+                        <div className="h-4 w-20 rounded bg-zinc-800 animate-pulse" aria-label={`Loading ${h.ticker} market value`} />
+                      ) : (
+                        <div className="font-mono tabular-nums text-sm font-bold text-white">{formatMoney(mv)}</div>
+                      )}
                     </td>
                     <td className="px-6 py-5">
-                      <div className="font-mono text-sm font-bold text-blue-400">{share.toFixed(2)}%</div>
+                      <div className="font-mono tabular-nums text-sm font-bold text-blue-400">{share.toFixed(2)}%</div>
                     </td>
                     <td className="px-6 py-5">
-                      <div className={cn('font-mono text-sm font-bold', gain >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                        {isHidden ? HIDDEN : `${gain >= 0 ? '+' : '−'}$${Math.abs(gain).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                      </div>
-                      <div className={cn('text-[10px] font-bold', gain >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                        {gain >= 0 ? '+' : ''}{gainPct.toFixed(2)}%
-                      </div>
+                      {isLoadingRow ? (
+                        <div className="space-y-1.5" aria-label={`Loading ${h.ticker} gain`}>
+                          {isHidden ? (
+                            <div className="font-mono tabular-nums text-sm font-bold text-zinc-400">{HIDDEN}</div>
+                          ) : (
+                            <div className="h-4 w-20 rounded bg-zinc-800 animate-pulse" />
+                          )}
+                          <div className="h-3 w-12 rounded bg-zinc-800/70 animate-pulse" />
+                        </div>
+                      ) : (
+                        <>
+                          <div className={cn('font-mono tabular-nums text-sm font-bold', gain >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                            {isHidden ? HIDDEN : formatMoney(gain, { signed: true })}
+                          </div>
+                          <div className={cn('text-[10px] font-bold tabular-nums', gain >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                            {gain >= 0 ? '+' : ''}{gainPct.toFixed(2)}%
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="px-6 py-5 w-28">
-                      {p?.history && p.history.length > 0 ? (
-                        <div className="h-10 w-24">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={p.history} margin={{ top: 2, right: 2, bottom: 2, left: 2 }}>
-                              <defs>
-                                <linearGradient id={`grad-${h.ticker}`} x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="0%" stopColor={gain >= 0 ? '#34d399' : '#f87171'} stopOpacity={0.35} />
-                                  <stop offset="100%" stopColor={gain >= 0 ? '#34d399' : '#f87171'} stopOpacity={0} />
-                                </linearGradient>
-                              </defs>
-                              <Area
-                                type="monotone"
-                                dataKey="price"
-                                stroke={gain >= 0 ? '#34d399' : '#f87171'}
-                                strokeWidth={1.5}
-                                fill={`url(#grad-${h.ticker})`}
-                                dot={false}
-                                isAnimationActive={false}
-                              />
-                            </AreaChart>
-                          </ResponsiveContainer>
-                        </div>
+                      {p?.history && p.history.length >= 2 ? (() => {
+                        const first = p.history[0].price;
+                        const last = p.history[p.history.length - 1].price;
+                        const sparkColor = last >= first ? '#34d399' : '#f87171';
+                        return (
+                          <div className="h-10 w-24">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <AreaChart data={p.history} margin={{ top: 2, right: 2, bottom: 2, left: 2 }}>
+                                <defs>
+                                  <linearGradient id={`grad-${h.ticker}`} x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0%" stopColor={sparkColor} stopOpacity={0.35} />
+                                    <stop offset="100%" stopColor={sparkColor} stopOpacity={0} />
+                                  </linearGradient>
+                                </defs>
+                                <Area
+                                  type="monotone"
+                                  dataKey="price"
+                                  stroke={sparkColor}
+                                  strokeWidth={1.5}
+                                  fill={`url(#grad-${h.ticker})`}
+                                  dot={false}
+                                  isAnimationActive={false}
+                                />
+                              </AreaChart>
+                            </ResponsiveContainer>
+                          </div>
+                        );
+                      })() : isLoadingRow ? (
+                        <div className="h-6 w-24 rounded bg-zinc-800 animate-pulse" aria-label={`Loading ${h.ticker} trend`} />
                       ) : (
                         <span className="text-[10px] text-zinc-600">No data</span>
                       )}
                     </td>
                     <td className="px-6 py-5 text-right">
-                      <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button onClick={() => onSelectAsset(h.ticker)} className="p-1.5 text-zinc-600 hover:text-blue-400 transition-colors">
+                      <div className="flex items-center justify-end gap-1 opacity-70 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={() => onSelectAsset(h.ticker)}
+                          className="p-1.5 text-zinc-500 hover:text-blue-400 transition-colors"
+                          aria-label={`Inspect ${h.ticker} history`}
+                          title={`Inspect ${h.ticker} history`}
+                        >
                           <Search className="w-4 h-4" />
                         </button>
-                        <button onClick={() => onDeleteHolding(h.ticker)} className="p-1.5 text-zinc-600 hover:text-rose-400 transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => onDeleteHolding(h.ticker)}
+                          className="p-1.5 text-zinc-500 hover:text-rose-400 transition-colors"
+                          aria-label={`Remove ${h.ticker} holding`}
+                          title={`Remove ${h.ticker}`}
+                        >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
@@ -589,8 +654,19 @@ export default function OverviewTab({ holdings, stockPrices, cashBalance, totalP
               })}
               {holdings.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-8 py-12 text-center text-zinc-500 italic text-sm">
-                    No holdings yet. Add your first transaction to get started.
+                  <td colSpan={10} className="px-8 py-12 text-center">
+                    <div className="flex flex-col items-center gap-4">
+                      <p className="text-zinc-400 text-sm">
+                        No holdings yet. Connect a brokerage or import a CSV backup to get started.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onNavigateToConnections}
+                        className="px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-[11px] font-bold uppercase tracking-widest transition-all"
+                      >
+                        Connect Brokerage
+                      </button>
+                    </div>
                   </td>
                 </tr>
               )}

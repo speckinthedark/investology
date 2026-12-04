@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { format } from 'date-fns';
 import { Transaction, StockData } from '../types';
 import { cn } from '../lib/utils';
+import { usePrivacy, HIDDEN } from '../contexts/PrivacyContext';
 
 interface Props {
   ticker: string;
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export default function AssetDetailPanel({ ticker, stockData, transactions, onClose }: Props) {
+  const isHidden = usePrivacy();
   const assetTxs = transactions.filter((tx) => tx.ticker === ticker);
 
   return (
@@ -68,14 +70,16 @@ export default function AssetDetailPanel({ ticker, stockData, transactions, onCl
                       {tx.type}
                     </div>
                     <div>
-                      <div className="font-bold text-sm text-white">{tx.shares} shares</div>
+                      <div className="font-bold text-sm text-white tabular-nums">
+                        {isHidden ? HIDDEN : tx.shares} shares
+                      </div>
                       <div className="text-[10px] text-zinc-500 uppercase font-bold">
                         {format(new Date(tx.timestamp), 'MMM d, yyyy')}
                       </div>
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="font-mono font-bold text-sm text-white">${(tx.price ?? 0).toFixed(2)}</div>
+                    <div className="font-mono tabular-nums font-bold text-sm text-white">${(tx.price ?? 0).toFixed(2)}</div>
                     <div className="text-[10px] text-zinc-500 uppercase font-bold">per share</div>
                   </div>
                 </div>

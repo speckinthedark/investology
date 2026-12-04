@@ -258,3 +258,44 @@ export type SaveStoryInput = {
   question: string;
   metrics: EarningsMetric[];
 };
+
+export interface SnapshotTrade {
+  ticker: string;
+  side: 'buy' | 'sell';
+  sharesDelta: number;      // always positive
+  price: number;            // EOD close price on snapshot date
+}
+
+export interface SnapshotPosition {
+  shares: number;
+  price: number;            // EOD close price on snapshot date
+  avgCost: number;
+}
+
+export interface PortfolioSnapshot {
+  date: string;                                  // "YYYY-MM-DD" (America/New_York)
+  totalValue: number;                            // stockValue + cashBalance (USD)
+  stockValue: number;                            // sum(shares * price)
+  costBasis: number;                             // sum(shares * avgCost)
+  cashBalance: number;                           // USD cash from settings/portfolio
+  netFlow: number;                               // external capital flow vs prior snapshot
+  dailyReturn: number;                           // decimal return vs prior snapshot (e.g. 0.0142 = +1.42%)
+  trades: SnapshotTrade[];                       // share-count diffs vs prior snapshot
+  positions: Record<string, SnapshotPosition>;   // internal state for next-day diff & netFlow
+  source: 'eod' | 'manual';
+  snaptradeSynced: boolean;                      // true if SnapTrade sync succeeded on this run
+  updatedAt: string;                             // ISO timestamp
+}
+
+export type BenchmarkRange = '1M' | '3M' | '6M' | 'YTD' | '1Y' | '5Y';
+
+export interface BenchmarkPoint {
+  date: string;
+  close: number;
+}
+
+export interface BenchmarksResponse {
+  range: BenchmarkRange;
+  spy: BenchmarkPoint[];
+  qqq: BenchmarkPoint[];
+}

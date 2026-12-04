@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { User } from 'firebase/auth';
 import {
-  collection, onSnapshot, doc, setDoc, addDoc,
+  collection, onSnapshot, doc, setDoc,
   deleteDoc, query, orderBy, getDocs, writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -90,35 +90,6 @@ export function usePortfolio(user: User | null) {
       await setDoc(ref, { ticker, shares, averagePrice: avgPrice });
     } else {
       await deleteDoc(ref);
-    }
-  };
-
-  const addTransaction = async (
-    ticker: string,
-    shares: number,
-    price: number,
-    type: Transaction['type'],
-    date: string,
-    id?: string
-  ) => {
-    if (!user) return;
-    const tickerUpper = (ticker || 'CASH').toUpperCase();
-    const txData = {
-      ticker: tickerUpper,
-      type,
-      shares: type === 'deposit' || type === 'withdrawal' ? 1 : shares,
-      price,
-      timestamp: new Date(date).toISOString(),
-    };
-
-    if (id) {
-      await setDoc(doc(db, 'users', user.uid, 'transactions', id), txData);
-    } else {
-      await addDoc(collection(db, 'users', user.uid, 'transactions'), txData);
-    }
-
-    if (type === 'buy' || type === 'sell') {
-      await recalcHolding(tickerUpper);
     }
   };
 
@@ -211,7 +182,6 @@ export function usePortfolio(user: User | null) {
     cashBalance,
     firestoreError,
     setCashBalance,
-    addTransaction,
     bulkImportTransactions,
     deleteTransaction,
     deleteHolding,

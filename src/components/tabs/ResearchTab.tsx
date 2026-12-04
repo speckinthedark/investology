@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Holding, StockDetail, StockInsights } from '../../types';
 import { fetchStockDetail, fetchStockInsights } from '../../services/stockService';
@@ -15,32 +15,61 @@ import ScreenerView from '../research/ScreenerView';
 interface Props {
   holdings: Holding[];
   initialTicker?: string | null;
-  onInitialTickerConsumed?: () => void;
+  onTickerChange?: (ticker: string | null) => void;
 }
 
 type Status = 'idle' | 'loading' | 'success' | 'error';
 
-export default function ResearchTab({ holdings, initialTicker, onInitialTickerConsumed }: Props) {
+export default function ResearchTab({ holdings, initialTicker, onTickerChange }: Props) {
   const [detail, setDetail] = useState<StockDetail | null>(null);
   const [insights, setInsights] = useState<StockInsights | null>(null);
-  const [status, setStatus] = useState<Status>('idle');
+  const [status, setStatus] = useState<Status>(() => (initialTicker?.trim() ? 'loading' : 'idle'));
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleSearch = async (ticker: string) => {
+  const mountedRef = useRef(true);
+  const loadingTickerRef = useRef<string | null>(null);
+  const loadedTickerRef = useRef<string | null>(null);
+  const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const resetToIdle = useCallback(() => {
+    requestIdRef.current += 1;
+    loadingTickerRef.current = null;
+    loadedTickerRef.current = null;
+    setDetail(null);
+    setInsights(null);
+    setStatus('idle');
+    setErrorMsg('');
+  }, []);
+
+  const runSearch = useCallback(async (normalizedTicker: string) => {
+    const reqId = ++requestIdRef.current;
+    loadingTickerRef.current = normalizedTicker;
+    loadedTickerRef.current = null;
     setStatus('loading');
     setErrorMsg('');
     setDetail(null);
     setInsights(null);
     try {
       const [detailData, insightsData] = await Promise.allSettled([
-        fetchStockDetail(ticker),
-        fetchStockInsights(ticker),
+        fetchStockDetail(normalizedTicker),
+        fetchStockInsights(normalizedTicker),
       ]);
+
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
 
       if (detailData.status === 'rejected') {
         throw new Error((detailData.reason as Error)?.message ?? 'Failed to load data. Try again.');
       }
 
+      loadingTickerRef.current = null;
+      loadedTickerRef.current = normalizedTicker;
       setDetail(detailData.value);
       if (insightsData.status === 'fulfilled') {
         setInsights(insightsData.value);
@@ -49,24 +78,39 @@ export default function ResearchTab({ holdings, initialTicker, onInitialTickerCo
       }
       setStatus('success');
     } catch (e) {
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
+      loadingTickerRef.current = null;
+      loadedTickerRef.current = null;
       setErrorMsg(e instanceof Error ? e.message : 'Failed to load data. Try again.');
       setStatus('error');
     }
+  }, []);
+
+  const handleSearch = (rawTicker: string) => {
+    const normalized = rawTicker.trim().toUpperCase();
+    if (!normalized) return;
+    void runSearch(normalized);
+    onTickerChange?.(normalized);
   };
 
   useEffect(() => {
-    if (initialTicker) {
-      handleSearch(initialTicker);
-      onInitialTickerConsumed?.();
+    const normalized = initialTicker?.trim().toUpperCase() || null;
+    if (!normalized) {
+      resetToIdle();
+      return;
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialTicker]);
+    if (
+      normalized === loadedTickerRef.current ||
+      normalized === loadingTickerRef.current
+    ) {
+      return;
+    }
+    void runSearch(normalized);
+  }, [initialTicker, resetToIdle, runSearch]);
 
   const handleBack = () => {
-    setDetail(null);
-    setInsights(null);
-    setStatus('idle');
-    setErrorMsg('');
+    resetToIdle();
+    onTickerChange?.(null);
   };
 
   const holding = detail ? holdings.find((h) => h.ticker === detail.ticker) : undefined;
