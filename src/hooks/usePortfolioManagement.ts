@@ -37,6 +37,7 @@ function createDefaultConfig(): PortfolioManagementConfig {
     ...DEFAULT_PORTFOLIO_MANAGEMENT_CONFIG,
     modes: {},
     candidates: [],
+    selectedModels: {},
     updatedAt: '',
   };
 }
@@ -72,9 +73,27 @@ export function sanitizePortfolioManagementConfig(raw: unknown): PortfolioManage
     }
   }
 
+  const selectedModels: Record<string, string> = {};
+  if (
+    record.selectedModels &&
+    typeof record.selectedModels === 'object' &&
+    !Array.isArray(record.selectedModels)
+  ) {
+    for (const [key, val] of Object.entries(record.selectedModels as Record<string, unknown>)) {
+      const ticker = key.trim().toUpperCase();
+      if (ticker && typeof val === 'string') {
+        const modelId = val.trim();
+        if (modelId) {
+          selectedModels[ticker] = modelId;
+        }
+      }
+    }
+  }
+
   return {
     modes,
     candidates: Array.from(candidatesSet),
+    selectedModels,
     maxPositionPct: clampFinite(
       record.maxPositionPct,
       5,
@@ -111,6 +130,7 @@ export function usePortfolioManagement(user: User | null): {
   config: PortfolioManagementConfig;
   isLoading: boolean;
   setPositionMode: (ticker: string, mode: PositionMode) => Promise<void>;
+  setSelectedModel: (ticker: string, modelId: string) => Promise<void>;
   addCandidate: (ticker: string) => Promise<void>;
   removeCandidate: (ticker: string) => Promise<void>;
   updateGuardrails: (patch: GuardrailsPatch) => Promise<void>;
@@ -193,7 +213,12 @@ export function usePortfolioManagement(user: User | null): {
       if (!normalized || !isPositionMode(mode)) return;
 
       await persistUpdate((prev) => {
-        if (prev.modes[normalized] === mode) return null;
+        if (
+          Object.prototype.hasOwnProperty.call(prev.modes, normalized) &&
+          prev.modes[normalized] === mode
+        ) {
+          return null;
+        }
         return {
           ...prev,
           modes: {
@@ -202,6 +227,32 @@ export function usePortfolioManagement(user: User | null): {
           },
         };
       }, `Failed to update ${normalized} position mode`);
+    },
+    [persistUpdate],
+  );
+
+  const setSelectedModel = useCallback(
+    async (ticker: string, modelId: string) => {
+      const normalizedTicker = ticker.trim().toUpperCase();
+      const normalizedModelId = modelId.trim();
+      if (!normalizedTicker || !normalizedModelId) return;
+
+      await persistUpdate((prev) => {
+        const currentSelected = prev.selectedModels ?? {};
+        if (
+          Object.prototype.hasOwnProperty.call(currentSelected, normalizedTicker) &&
+          currentSelected[normalizedTicker] === normalizedModelId
+        ) {
+          return null;
+        }
+        return {
+          ...prev,
+          selectedModels: {
+            ...currentSelected,
+            [normalizedTicker]: normalizedModelId,
+          },
+        };
+      }, `Failed to update ${normalizedTicker} valuation model`);
     },
     [persistUpdate],
   );
@@ -262,6 +313,7 @@ export function usePortfolioManagement(user: User | null): {
     config,
     isLoading,
     setPositionMode,
+    setSelectedModel,
     addCandidate,
     removeCandidate,
     updateGuardrails,

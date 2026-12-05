@@ -1,5 +1,6 @@
 import type {
   EarningsScorecard,
+  ExitMultipleType,
   Holding,
   LetterGrade,
   PortfolioManagementConfig,
@@ -7,12 +8,19 @@ import type {
   SavedValuation,
   StockData,
   ValuationBasis,
+  ValuationModelType,
 } from '../types';
 import { compareQuarterKeys } from './earningsGrade';
+import {
+  getValuationModelLabel,
+  normalizeSavedValuation,
+  toValuationDocId,
+} from './valuationMath';
 
 export const DEFAULT_PORTFOLIO_MANAGEMENT_CONFIG: Omit<PortfolioManagementConfig, 'updatedAt'> = {
   modes: {},
   candidates: [],
+  selectedModels: {},
   maxPositionPct: 20,
   targetCashPct: 5,
   driftThresholdPct: 1.5,
@@ -21,6 +29,14 @@ export const DEFAULT_PORTFOLIO_MANAGEMENT_CONFIG: Omit<PortfolioManagementConfig
 };
 
 export type SizingAction = 'anchor' | 'sell' | 'buy' | 'trim' | 'hold' | 'needs-inputs';
+
+export interface AvailableValuationModel {
+  id: string;
+  label: string;
+  fairValue: number | null;
+  modelType: ValuationModelType;
+  exitMultipleType?: ExitMultipleType;
+}
 
 export interface PositionSizingRow {
   ticker: string;
@@ -39,6 +55,9 @@ export interface PositionSizingRow {
   fairValue: number | null;
   upsidePct: number | null;
   usedBaseFallback: boolean;
+  selectedModelId: string | null;
+  selectedModelLabel: string | null;
+  availableModels: AvailableValuationModel[];
   scorecard: EarningsScorecard | null;
   beta: number | null;
   qualityMultiplier: number | null;
@@ -80,6 +99,7 @@ export interface PortfolioSizingInput {
   stockPrices: Record<string, StockData>;
   cashBalance: number;
   valuations: Record<string, SavedValuation>;
+  valuationsByTicker?: Record<string, SavedValuation[]>;
   scorecards: EarningsScorecard[];
   config: Omit<PortfolioManagementConfig, 'updatedAt'>;
 }
@@ -125,9 +145,39 @@ function normalizeValuationBasis(raw: ValuationBasis | undefined): ValuationBasi
 }
 
 function parseTimestampMs(iso: string | undefined): number {
-  if (!iso) return Number.NEGATIVE_INFINITY;
+  if (typeof iso !== 'string' || !iso) return Number.NEGATIVE_INFINITY;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+}
+
+function compareSavedValuationsNewestFirst(a: SavedValuation, b: SavedValuation): number {
+  const timeA = parseTimestampMs(a.updatedAt);
+  const timeB = parseTimestampMs(b.updatedAt);
+  if (timeA !== timeB) {
+    return timeB - timeA;
+  }
+  return (a.id ?? '').localeCompare(b.id ?? '');
+}
+
+function normalizeModelEntry(rawKeyTicker: string, rawVal: SavedValuation): SavedValuation | null {
+  if (!rawVal || typeof rawVal !== 'object') return null;
+  const rawValTicker = typeof rawVal.ticker === 'string' ? normalizeTicker(rawVal.ticker) : '';
+  const effectiveTicker = rawValTicker || rawKeyTicker;
+  if (!effectiveTicker) return null;
+
+  const docId =
+    typeof rawVal.id === 'string' && rawVal.id.trim()
+      ? rawVal.id.trim()
+      : toValuationDocId(
+          effectiveTicker,
+          rawVal.modelType === 'exit-multiple' ? 'exit-multiple' : 'dcf',
+          rawVal.exitMultipleType ?? rawVal.exitMultiples?.multipleType,
+        );
+
+  return normalizeSavedValuation(docId, {
+    ...rawVal,
+    ticker: effectiveTicker,
+  });
 }
 
 /** Maps a LetterGrade to its conviction multiplier [0.00 .. 1.00]. Guards malformed runtime values to 0. */
@@ -191,7 +241,9 @@ export function getLatestScorecardByTicker(
     const ticker = normalizeTicker(sc.ticker);
     if (!ticker) continue;
 
-    const existing = latest[ticker];
+    const existing = Object.prototype.hasOwnProperty.call(latest, ticker)
+      ? latest[ticker]
+      : undefined;
     if (!existing) {
       latest[ticker] = sc;
       continue;
@@ -228,6 +280,10 @@ function resolveFairValue(
 
   const base = isPositiveFinite(valuation.baseFairValue) ? valuation.baseFairValue : null;
 
+  if (valuation.modelType === 'exit-multiple') {
+    return { fairValue: base, usedBaseFallback: false };
+  }
+
   if (basis === 'bear') {
     if (isPositiveFinite(valuation.bearFairValue)) {
       return { fairValue: valuation.bearFairValue, usedBaseFallback: false };
@@ -261,6 +317,9 @@ interface WorkingPosition {
   fairValue: number | null;
   upsidePct: number | null;
   usedBaseFallback: boolean;
+  selectedModelId: string | null;
+  selectedModelLabel: string | null;
+  availableModels: AvailableValuationModel[];
   scorecard: EarningsScorecard | null;
   beta: number | null;
   qualityMultiplier: number | null;
@@ -300,29 +359,77 @@ export function computePortfolioSizingPlan(input: PortfolioSizingInput): Portfol
   const useBetaDamping = Boolean(config.useBetaDamping);
   const valuationBasis = normalizeValuationBasis(config.valuationBasis);
 
-  // Normalize lookup maps by uppercase ticker
-  const normalizedModes: Record<string, PositionMode> = {};
+  // Normalize lookup maps by uppercase ticker (Map for prototype-safe lookups)
+  const normalizedModes = new Map<string, PositionMode>();
   for (const [key, val] of Object.entries(config.modes ?? {})) {
     const ticker = normalizeTicker(key);
     if (ticker) {
-      normalizedModes[ticker] = normalizeMode(val);
+      normalizedModes.set(ticker, normalizeMode(val));
     }
   }
 
-  const normalizedPrices: Record<string, StockData> = {};
+  const normalizedSelectedModels = new Map<string, string>();
+  if (
+    config.selectedModels &&
+    typeof config.selectedModels === 'object' &&
+    !Array.isArray(config.selectedModels)
+  ) {
+    for (const [key, val] of Object.entries(config.selectedModels)) {
+      const ticker = normalizeTicker(key);
+      if (ticker && typeof val === 'string' && val.trim()) {
+        normalizedSelectedModels.set(ticker, val.trim());
+      }
+    }
+  }
+
+  const normalizedPrices = new Map<string, StockData>();
   for (const [key, val] of Object.entries(input.stockPrices ?? {})) {
     const ticker = normalizeTicker(key);
     if (ticker && val) {
-      normalizedPrices[ticker] = val;
+      normalizedPrices.set(ticker, val);
     }
   }
 
-  const normalizedValuations: Record<string, SavedValuation> = {};
-  for (const [key, val] of Object.entries(input.valuations ?? {})) {
-    const ticker = normalizeTicker(key);
-    if (ticker && val) {
-      normalizedValuations[ticker] = val;
+  const modelsByTicker = new Map<string, SavedValuation[]>();
+  const appendModel = (bucketKey: string, model: SavedValuation) => {
+    const list = modelsByTicker.get(bucketKey);
+    if (list) {
+      list.push(model);
+    } else {
+      modelsByTicker.set(bucketKey, [model]);
     }
+  };
+
+  if (input.valuationsByTicker !== undefined) {
+    for (const [rawKey, rawList] of Object.entries(input.valuationsByTicker ?? {})) {
+      const keyTicker = normalizeTicker(rawKey);
+      if (!Array.isArray(rawList)) continue;
+      for (const rawVal of rawList) {
+        const normalized = normalizeModelEntry(keyTicker, rawVal);
+        if (!normalized) continue;
+        appendModel(keyTicker || normalized.ticker, normalized);
+      }
+    }
+  } else {
+    for (const [rawKey, rawVal] of Object.entries(input.valuations ?? {})) {
+      const keyTicker = normalizeTicker(rawKey);
+      const normalized = normalizeModelEntry(keyTicker, rawVal);
+      if (!normalized) continue;
+      appendModel(keyTicker || normalized.ticker, normalized);
+    }
+  }
+
+  for (const [ticker, list] of modelsByTicker.entries()) {
+    list.sort(compareSavedValuationsNewestFirst);
+    const seenIds = new Set<string>();
+    const deduped: SavedValuation[] = [];
+    for (const item of list) {
+      const id = item.id ?? '';
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
+      deduped.push(item);
+    }
+    modelsByTicker.set(ticker, deduped);
   }
 
   const latestScorecards = getLatestScorecardByTicker(input.scorecards ?? []);
@@ -337,9 +444,35 @@ export function computePortfolioSizingPlan(input: PortfolioSizingInput): Portfol
     shares: number,
     avgPrice: number,
   ): WorkingPosition => {
-    const quote = normalizedPrices[ticker];
-    const valuation = normalizedValuations[ticker];
-    const scorecard = latestScorecards[ticker] ?? null;
+    const quote = normalizedPrices.get(ticker);
+    const models = modelsByTicker.get(ticker) ?? [];
+    const preferredModelId = normalizedSelectedModels.get(ticker);
+    const valuation =
+      (preferredModelId ? models.find((m) => m.id === preferredModelId) : undefined) ?? models[0];
+    const scorecard = Object.prototype.hasOwnProperty.call(latestScorecards, ticker)
+      ? latestScorecards[ticker]
+      : null;
+
+    const availableModels: AvailableValuationModel[] = models.map((m) => {
+      const modelType: ValuationModelType =
+        m.modelType === 'exit-multiple' ? 'exit-multiple' : 'dcf';
+      const entry: AvailableValuationModel = {
+        id: m.id ?? toValuationDocId(ticker, modelType, m.exitMultipleType),
+        label: getValuationModelLabel(m),
+        fairValue: resolveFairValue(m, valuationBasis).fairValue,
+        modelType,
+      };
+      if (modelType === 'exit-multiple' && m.exitMultipleType) {
+        entry.exitMultipleType = m.exitMultipleType;
+      }
+      return entry;
+    });
+
+    const selectedModelId = valuation
+      ? (valuation.id ??
+        toValuationDocId(ticker, valuation.modelType ?? 'dcf', valuation.exitMultipleType))
+      : null;
+    const selectedModelLabel = valuation ? getValuationModelLabel(valuation) : null;
 
     let livePrice = 0;
     if (isPositiveFinite(quote?.price)) {
@@ -351,7 +484,7 @@ export function computePortfolioSizingPlan(input: PortfolioSizingInput): Portfol
     }
 
     const currentDollars = isCandidate ? 0 : shares * livePrice;
-    const mode: PositionMode = isCandidate ? 'active' : (normalizedModes[ticker] ?? 'active');
+    const mode: PositionMode = isCandidate ? 'active' : (normalizedModes.get(ticker) ?? 'active');
 
     const { fairValue, usedBaseFallback } = resolveFairValue(valuation, valuationBasis);
     const missingValuation = fairValue === null || livePrice <= 0;
@@ -383,6 +516,9 @@ export function computePortfolioSizingPlan(input: PortfolioSizingInput): Portfol
       fairValue,
       upsidePct,
       usedBaseFallback,
+      selectedModelId,
+      selectedModelLabel,
+      availableModels,
       scorecard,
       beta,
       qualityMultiplier,
@@ -586,6 +722,9 @@ export function computePortfolioSizingPlan(input: PortfolioSizingInput): Portfol
       fairValue: pos.fairValue,
       upsidePct: pos.upsidePct,
       usedBaseFallback: pos.usedBaseFallback,
+      selectedModelId: pos.selectedModelId,
+      selectedModelLabel: pos.selectedModelLabel,
+      availableModels: pos.availableModels,
       scorecard: pos.scorecard,
       beta: pos.beta,
       qualityMultiplier: pos.qualityMultiplier,

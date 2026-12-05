@@ -66,13 +66,20 @@ function makeValuation(
   ticker: string,
   baseFairValue: number | null,
   opts?: {
+    id?: string;
+    modelType?: SavedValuation['modelType'];
+    exitMultipleType?: SavedValuation['exitMultipleType'];
     bearFairValue?: number | null;
     bullFairValue?: number | null;
     priceAtSave?: number | null;
+    updatedAt?: string;
   },
 ): SavedValuation {
   return {
+    id: opts?.id,
     ticker,
+    modelType: opts?.modelType,
+    exitMultipleType: opts?.exitMultipleType,
     scenarios: {
       bear: DUMMY_SCENARIO,
       base: DUMMY_SCENARIO,
@@ -83,7 +90,7 @@ function makeValuation(
     bearFairValue: opts?.bearFairValue,
     bullFairValue: opts?.bullFairValue,
     priceAtSave: opts?.priceAtSave ?? 100,
-    updatedAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: opts?.updatedAt ?? '2026-12-01T00:00:00.000Z',
   };
 }
 
@@ -708,4 +715,350 @@ test('cash-only portfolio allocates eligible candidates and preserves targetCash
     assert.ok(Number.isFinite(row.deltaDollars));
     assert.ok(Number.isFinite(row.deltaShares));
   }
+});
+
+test('multi-model selection via valuationsByTicker defaults to newest model and honors config.selectedModels', () => {
+  const jpmDcf = makeValuation('JPM', 180, {
+    id: 'JPM',
+    modelType: 'dcf',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  });
+  const jpmExitPb = makeValuation('JPM', 260, {
+    id: 'JPM__exit-pb',
+    modelType: 'exit-multiple',
+    exitMultipleType: 'pb',
+    updatedAt: '2026-12-04T00:00:00.000Z',
+  });
+
+  const baseInput: PortfolioSizingInput = {
+    holdings: [{ ticker: 'JPM', shares: 100, averagePrice: 200 }],
+    stockPrices: { JPM: makeStock('JPM', 200) },
+    cashBalance: 10_000,
+    valuations: {},
+    // Intentionally pass older model first to verify newest-first sorting
+    valuationsByTicker: { JPM: [jpmDcf, jpmExitPb] },
+    scorecards: [makeScorecard('JPM', 'A')],
+    config: makeConfig({ maxPositionPct: 50, targetCashPct: 10 }),
+  };
+
+  // Without selectedModels override -> picks newest ('JPM__exit-pb')
+  const defaultPlan = computePortfolioSizingPlan(baseInput);
+  const defaultRow = defaultPlan.rows[0];
+  assert.equal(defaultRow.selectedModelId, 'JPM__exit-pb');
+  assert.equal(defaultRow.selectedModelLabel, 'Exit P/B');
+  assertClose(defaultRow.fairValue, 260);
+  assert.equal(defaultRow.missingValuation, false);
+  assert.deepEqual(defaultRow.availableModels, [
+    {
+      id: 'JPM__exit-pb',
+      label: 'Exit P/B',
+      fairValue: 260,
+      modelType: 'exit-multiple',
+      exitMultipleType: 'pb',
+    },
+    {
+      id: 'JPM',
+      label: 'DCF',
+      fairValue: 180,
+      modelType: 'dcf',
+    },
+  ]);
+
+  // With selectedModels override -> picks 'JPM' (DCF)
+  const overridePlan = computePortfolioSizingPlan({
+    ...baseInput,
+    config: makeConfig({
+      maxPositionPct: 50,
+      targetCashPct: 10,
+      selectedModels: { JPM: 'JPM' },
+    }),
+  });
+  const overrideRow = overridePlan.rows[0];
+  assert.equal(overrideRow.selectedModelId, 'JPM');
+  assert.equal(overrideRow.selectedModelLabel, 'DCF');
+  assertClose(overrideRow.fairValue, 180);
+  assert.equal(overrideRow.availableModels.length, 2);
+
+  // Lowercase ticker key in config.selectedModels is normalized cleanly
+  const lowercaseOverridePlan = computePortfolioSizingPlan({
+    ...baseInput,
+    config: makeConfig({
+      maxPositionPct: 50,
+      targetCashPct: 10,
+      selectedModels: { jpm: 'JPM' },
+    }),
+  });
+  assert.equal(lowercaseOverridePlan.rows[0].selectedModelId, 'JPM');
+  assertClose(lowercaseOverridePlan.rows[0].fairValue, 180);
+});
+
+test('stale config.selectedModels falls back cleanly to next available saved model', () => {
+  const jpmDcf = makeValuation('JPM', 180, {
+    id: 'JPM',
+    modelType: 'dcf',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  });
+
+  const plan = computePortfolioSizingPlan({
+    holdings: [{ ticker: 'JPM', shares: 100, averagePrice: 150 }],
+    stockPrices: { JPM: makeStock('JPM', 150) },
+    cashBalance: 10_000,
+    valuations: {},
+    valuationsByTicker: { JPM: [jpmDcf] },
+    scorecards: [makeScorecard('JPM', 'A')],
+    config: makeConfig({
+      maxPositionPct: 50,
+      targetCashPct: 10,
+      selectedModels: { JPM: 'JPM__exit-pb' },
+    }),
+  });
+
+  const row = plan.rows[0];
+  assert.equal(row.missingValuation, false);
+  assert.equal(row.selectedModelId, 'JPM');
+  assert.equal(row.selectedModelLabel, 'DCF');
+  assertClose(row.fairValue, 180);
+  assert.equal(row.availableModels.length, 1);
+
+  // When ticker has no remaining saved models at all, stale selectedModels produces null selection
+  const emptyModelsPlan = computePortfolioSizingPlan({
+    holdings: [{ ticker: 'JPM', shares: 100, averagePrice: 150 }],
+    stockPrices: { JPM: makeStock('JPM', 150) },
+    cashBalance: 10_000,
+    valuations: { JPM: jpmDcf }, // should NOT resurrect when valuationsByTicker explicitly lists []
+    valuationsByTicker: { JPM: [] },
+    scorecards: [makeScorecard('JPM', 'A')],
+    config: makeConfig({
+      selectedModels: { JPM: 'JPM__exit-pb' },
+    }),
+  });
+  const emptyRow = emptyModelsPlan.rows[0];
+  assert.equal(emptyRow.missingValuation, true);
+  assert.equal(emptyRow.selectedModelId, null);
+  assert.equal(emptyRow.selectedModelLabel, null);
+  assert.deepEqual(emptyRow.availableModels, []);
+});
+
+test('exit-multiple model uses baseFairValue with usedBaseFallback=false under bear and bull valuationBasis while DCF preserves fallback behavior', () => {
+  const jpmExitPb = makeValuation('JPM', 260, {
+    id: 'JPM__exit-pb',
+    modelType: 'exit-multiple',
+    exitMultipleType: 'pb',
+    updatedAt: '2026-12-04T00:00:00.000Z',
+  });
+  const jpmDcf = makeValuation('JPM', 200, {
+    id: 'JPM',
+    modelType: 'dcf',
+    bearFairValue: 160,
+    bullFairValue: 250,
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  });
+  const dcfNoBearBull = makeValuation('LEGACY', 150, {
+    id: 'LEGACY',
+    modelType: 'dcf',
+    bearFairValue: null,
+    bullFairValue: null,
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  });
+
+  const sharedInput: Omit<PortfolioSizingInput, 'config'> = {
+    holdings: [
+      { ticker: 'JPM', shares: 50, averagePrice: 200 },
+      { ticker: 'LEGACY', shares: 100, averagePrice: 100 },
+    ],
+    stockPrices: {
+      JPM: makeStock('JPM', 200),
+      LEGACY: makeStock('LEGACY', 100),
+    },
+    cashBalance: 10_000,
+    valuations: {},
+    valuationsByTicker: {
+      JPM: [jpmExitPb, jpmDcf],
+      LEGACY: [dcfNoBearBull],
+    },
+    scorecards: [makeScorecard('JPM', 'A'), makeScorecard('LEGACY', 'A')],
+  };
+
+  // Bear basis
+  const bearPlan = computePortfolioSizingPlan({
+    ...sharedInput,
+    config: makeConfig({ valuationBasis: 'bear' }),
+  });
+  const bearByTicker = Object.fromEntries(bearPlan.rows.map((r) => [r.ticker, r]));
+  assert.equal(bearByTicker.JPM.selectedModelId, 'JPM__exit-pb');
+  assertClose(bearByTicker.JPM.fairValue, 260);
+  assert.equal(bearByTicker.JPM.usedBaseFallback, false);
+  // Available models previews reflect valuationBasis for DCF (160) and baseFairValue for Exit P/B (260)
+  assert.deepEqual(
+    bearByTicker.JPM.availableModels.map((m) => ({ id: m.id, fairValue: m.fairValue })),
+    [
+      { id: 'JPM__exit-pb', fairValue: 260 },
+      { id: 'JPM', fairValue: 160 },
+    ],
+  );
+  // DCF lacking bearFairValue still sets usedBaseFallback: true
+  assertClose(bearByTicker.LEGACY.fairValue, 150);
+  assert.equal(bearByTicker.LEGACY.usedBaseFallback, true);
+
+  // Bull basis
+  const bullPlan = computePortfolioSizingPlan({
+    ...sharedInput,
+    config: makeConfig({ valuationBasis: 'bull' }),
+  });
+  const bullByTicker = Object.fromEntries(bullPlan.rows.map((r) => [r.ticker, r]));
+  assert.equal(bullByTicker.JPM.selectedModelId, 'JPM__exit-pb');
+  assertClose(bullByTicker.JPM.fairValue, 260);
+  assert.equal(bullByTicker.JPM.usedBaseFallback, false);
+  assert.deepEqual(
+    bullByTicker.JPM.availableModels.map((m) => ({ id: m.id, fairValue: m.fairValue })),
+    [
+      { id: 'JPM__exit-pb', fairValue: 260 },
+      { id: 'JPM', fairValue: 250 },
+    ],
+  );
+  assertClose(bullByTicker.LEGACY.fairValue, 150);
+  assert.equal(bullByTicker.LEGACY.usedBaseFallback, true);
+});
+
+test('backwards compatibility when only legacy input.valuations is supplied without valuationsByTicker', () => {
+  assert.deepEqual(DEFAULT_PORTFOLIO_MANAGEMENT_CONFIG.selectedModels, {});
+
+  const plan = computePortfolioSizingPlan({
+    holdings: [
+      { ticker: 'AAPL', shares: 100, averagePrice: 150 },
+      { ticker: 'NONE', shares: 100, averagePrice: 100 },
+    ],
+    stockPrices: {
+      AAPL: makeStock('AAPL', 150),
+      NONE: makeStock('NONE', 100),
+    },
+    cashBalance: 5_000,
+    valuations: {
+      AAPL: makeValuation('AAPL', 210),
+    },
+    scorecards: [makeScorecard('AAPL', 'A'), makeScorecard('NONE', 'A')],
+    config: makeConfig(),
+  });
+
+  const byTicker = Object.fromEntries(plan.rows.map((r) => [r.ticker, r]));
+  assert.equal(byTicker.AAPL.selectedModelId, 'AAPL');
+  assert.equal(byTicker.AAPL.selectedModelLabel, 'DCF');
+  assertClose(byTicker.AAPL.fairValue, 210);
+  assert.deepEqual(byTicker.AAPL.availableModels, [
+    {
+      id: 'AAPL',
+      label: 'DCF',
+      fairValue: 210,
+      modelType: 'dcf',
+    },
+  ]);
+
+  assert.equal(byTicker.NONE.selectedModelId, null);
+  assert.equal(byTicker.NONE.selectedModelLabel, null);
+  assert.deepEqual(byTicker.NONE.availableModels, []);
+});
+
+test('slash tickers, deterministic timestamp tie-breaking/invalid dates, and prototype-safe lookups work cleanly', () => {
+  const brkDcf = makeValuation('BRK/B', 420, {
+    id: 'BRK-B',
+    modelType: 'dcf',
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  });
+  const brkExitPb = makeValuation('BRK/B', 500, {
+    id: 'BRK-B__exit-pb',
+    modelType: 'exit-multiple',
+    exitMultipleType: 'pb',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  });
+
+  // Tied updatedAt -> deterministic ascending id tie-breaker ('TIE' before 'TIE__exit-pe')
+  const tieExitPe = makeValuation('TIE', 180, {
+    id: 'TIE__exit-pe',
+    modelType: 'exit-multiple',
+    exitMultipleType: 'pe',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+  });
+  const tieDcf = makeValuation('TIE', 150, {
+    id: 'TIE',
+    modelType: 'dcf',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+  });
+
+  // Missing / invalid updatedAt sorts behind valid timestamp, and two invalid timestamps tie-break by id
+  const badDate1 = makeValuation('BAD', 110, {
+    id: 'BAD__exit-ps',
+    modelType: 'exit-multiple',
+    exitMultipleType: 'ps',
+    updatedAt: 'not-a-date',
+  });
+  const badDate2 = makeValuation('BAD', 120, {
+    id: 'BAD',
+    modelType: 'dcf',
+    updatedAt: '',
+  });
+  const validDate = makeValuation('BAD', 130, {
+    id: 'BAD__exit-pb',
+    modelType: 'exit-multiple',
+    exitMultipleType: 'pb',
+    updatedAt: '2025-01-01T00:00:00.000Z',
+  });
+
+  const plan = computePortfolioSizingPlan({
+    holdings: [
+      { ticker: 'BRK/B', shares: 10, averagePrice: 400 },
+      { ticker: 'TIE', shares: 10, averagePrice: 100 },
+      { ticker: 'BAD', shares: 10, averagePrice: 100 },
+      { ticker: 'toString', shares: 10, averagePrice: 50 },
+    ],
+    stockPrices: {
+      'BRK/B': makeStock('BRK/B', 400),
+      TIE: makeStock('TIE', 100),
+      BAD: makeStock('BAD', 100),
+      toString: makeStock('toString', 50),
+    },
+    cashBalance: 10_000,
+    valuations: {},
+    valuationsByTicker: {
+      'BRK/B': [brkDcf, brkExitPb],
+      TIE: [tieExitPe, tieDcf],
+      BAD: [badDate1, badDate2, validDate],
+    },
+    scorecards: [
+      makeScorecard('BRK/B', 'A'),
+      makeScorecard('TIE', 'A'),
+      makeScorecard('BAD', 'A'),
+      makeScorecard('toString', 'A'),
+    ],
+    config: makeConfig({
+      selectedModels: {
+        'BRK/B': 'BRK-B__exit-pb',
+      },
+    }),
+  });
+
+  const byTicker = Object.fromEntries(plan.rows.map((r) => [r.ticker, r]));
+
+  // Slash ticker honors selectedModels
+  assert.equal(byTicker['BRK/B'].selectedModelId, 'BRK-B__exit-pb');
+  assert.equal(byTicker['BRK/B'].selectedModelLabel, 'Exit P/B');
+  assertClose(byTicker['BRK/B'].fairValue, 500);
+
+  // Tied updatedAt -> 'TIE' sorts before 'TIE__exit-pe' deterministically
+  assert.deepEqual(
+    byTicker.TIE.availableModels.map((m) => m.id),
+    ['TIE', 'TIE__exit-pe'],
+  );
+  assert.equal(byTicker.TIE.selectedModelId, 'TIE');
+
+  // Valid updatedAt beats invalid/missing, and invalid/missing tie-break by id ascending
+  assert.deepEqual(
+    byTicker.BAD.availableModels.map((m) => m.id),
+    ['BAD__exit-pb', 'BAD', 'BAD__exit-ps'],
+  );
+  assert.equal(byTicker.BAD.selectedModelId, 'BAD__exit-pb');
+
+  // Prototype-keyed ticker doesn't crash or match Object.prototype
+  assert.equal(byTicker.TOSTRING.selectedModelId, null);
+  assert.equal(byTicker.TOSTRING.missingValuation, true);
+  assert.deepEqual(byTicker.TOSTRING.availableModels, []);
 });
