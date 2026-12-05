@@ -1,9 +1,13 @@
 import type {
+  AnnualFinancials,
   DCFScenarioAssumptions,
   DeepDiveFundamentals,
   ExitMultiplesAssumptions,
+  ExitMultipleType,
+  SavedValuation,
   ScenarioKey,
   TerminalMethod,
+  ValuationModelType,
 } from '../types';
 
 export interface DCFProjectionYear {
@@ -71,6 +75,9 @@ export interface ExitMultipleProjection {
   futureEnterpriseValue: number | null;
   futureEquityValue: number;
   futureSharePrice: number;
+  presentFairValue: number;
+  presentUpsidePct: number | null;
+  marginOfSafetyPct: number | null;
   totalReturnPct: number | null;
   annualizedIrrPct: number | null;
 }
@@ -78,16 +85,103 @@ export interface ExitMultipleProjection {
 export interface ExitMultiplesResult {
   valid: boolean;
   error?: string;
+  multipleType: ExitMultipleType;
   horizonYears: 5 | 10;
+  discountRatePct: number;
   currentPrice: number;
   baseRevenue: number;
+  baseBookValue: number | null;
   projectedRevenue: number;
   projectedFcf: number;
   projectedNetIncome: number;
+  projectedBookValue: number;
   projectedShares: number;
   netCash: number;
-  evFcf: ExitMultipleProjection;
-  pe: ExitMultipleProjection;
+  currentMultiple: number | null;
+  selected: ExitMultipleProjection;
+}
+
+export const EXIT_MULTIPLE_TYPES: readonly ExitMultipleType[] = ['ev-fcf', 'pe', 'ps', 'pb'];
+
+const EXIT_DOC_ID_SUFFIX_RE = /__exit-(ev-fcf|pe|ps|pb)$/;
+
+export function isExitMultipleType(value: unknown): value is ExitMultipleType {
+  return typeof value === 'string' && (EXIT_MULTIPLE_TYPES as readonly string[]).includes(value);
+}
+
+export function toValuationDocId(
+  ticker: string,
+  modelType: ValuationModelType = 'dcf',
+  exitMultipleType?: ExitMultipleType,
+): string {
+  const safeTicker = ticker.trim().toUpperCase().replace(/\//g, '-');
+  if (modelType === 'exit-multiple') {
+    const resolvedMultiple: ExitMultipleType = isExitMultipleType(exitMultipleType)
+      ? exitMultipleType
+      : 'ev-fcf';
+    return `${safeTicker}__exit-${resolvedMultiple}`;
+  }
+  return safeTicker;
+}
+
+export function normalizeSavedValuation(docId: string, raw: SavedValuation): SavedValuation {
+  const suffixMatch = EXIT_DOC_ID_SUFFIX_RE.exec(docId);
+  const suffixMultiple =
+    suffixMatch && isExitMultipleType(suffixMatch[1]) ? suffixMatch[1] : undefined;
+
+  const modelType: ValuationModelType =
+    raw.modelType === 'exit-multiple' || raw.modelType === 'dcf'
+      ? raw.modelType
+      : suffixMultiple
+        ? 'exit-multiple'
+        : 'dcf';
+
+  const exitMultipleType: ExitMultipleType | undefined =
+    modelType === 'exit-multiple'
+      ? isExitMultipleType(raw.exitMultipleType)
+        ? raw.exitMultipleType
+        : (suffixMultiple ??
+          (isExitMultipleType(raw.exitMultiples?.multipleType)
+            ? raw.exitMultiples.multipleType
+            : 'ev-fcf'))
+      : undefined;
+
+  const rawTicker = typeof raw.ticker === 'string' ? raw.ticker.trim().toUpperCase() : '';
+  const fallbackTicker = docId.replace(EXIT_DOC_ID_SUFFIX_RE, '').trim().toUpperCase();
+  const ticker = rawTicker || fallbackTicker;
+
+  return {
+    ...raw,
+    id: docId,
+    ticker,
+    modelType,
+    exitMultipleType,
+  };
+}
+
+export function getExitMultipleShortLabel(type: ExitMultipleType): string {
+  switch (type) {
+    case 'ev-fcf':
+      return 'EV/FCF';
+    case 'pe':
+      return 'P/E';
+    case 'ps':
+      return 'P/S';
+    case 'pb':
+      return 'P/B';
+  }
+}
+
+export function getValuationModelLabel(
+  valuation: Pick<SavedValuation, 'modelType' | 'exitMultipleType'>,
+): string {
+  if (valuation.modelType === 'exit-multiple') {
+    const multiple: ExitMultipleType = isExitMultipleType(valuation.exitMultipleType)
+      ? valuation.exitMultipleType
+      : 'ev-fcf';
+    return `Exit ${getExitMultipleShortLabel(multiple)}`;
+  }
+  return 'DCF';
 }
 
 const REVERSE_DCF_MIN_GROWTH = -30;
@@ -224,6 +318,65 @@ function buildInvalidDCFResult(
 }
 
 /**
+ * Computes latest book value (totalAssets - totalLiabilities) and up-to-5Y book value CAGR
+ * across annual rows sorted ascending by fiscalYear.
+ */
+export function computeHistoricalBookValueCagr(annuals: AnnualFinancials[]): {
+  latestBookValue: number | null;
+  bookValueCagr5Y: number | null;
+} {
+  const sorted = [...annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
+  const bvRows: Array<{ fiscalYear: number; bookValue: number }> = [];
+
+  for (const row of sorted) {
+    if (isFiniteNumber(row.totalAssets) && isFiniteNumber(row.totalLiabilities)) {
+      const bookValue = row.totalAssets - row.totalLiabilities;
+      if (isFiniteNumber(bookValue)) {
+        bvRows.push({ fiscalYear: row.fiscalYear, bookValue });
+      }
+    }
+  }
+
+  if (bvRows.length === 0) {
+    return { latestBookValue: null, bookValueCagr5Y: null };
+  }
+
+  const latestBookValue = bvRows[bvRows.length - 1].bookValue;
+  if (latestBookValue <= 0) {
+    return { latestBookValue, bookValueCagr5Y: null };
+  }
+
+  const positiveRows = bvRows.filter((row) => row.bookValue > 0);
+  if (positiveRows.length < 2) {
+    return { latestBookValue, bookValueCagr5Y: null };
+  }
+
+  const endRow = positiveRows[positiveRows.length - 1];
+  let startRow = positiveRows.find((row) => endRow.fiscalYear - row.fiscalYear === 5);
+  if (!startRow) {
+    startRow = positiveRows.find((row) => {
+      const span = endRow.fiscalYear - row.fiscalYear;
+      return span >= 1 && span <= 5;
+    });
+  }
+
+  if (!startRow) {
+    return { latestBookValue, bookValueCagr5Y: null };
+  }
+
+  const span = endRow.fiscalYear - startRow.fiscalYear;
+  if (span <= 0 || startRow.bookValue <= 0) {
+    return { latestBookValue, bookValueCagr5Y: null };
+  }
+
+  const cagr = (Math.pow(endRow.bookValue / startRow.bookValue, 1 / span) - 1) * 100;
+  return {
+    latestBookValue,
+    bookValueCagr5Y: isFiniteNumber(cagr) ? round2(cagr) : null,
+  };
+}
+
+/**
  * Seeds Bear, Base, Bull DCF scenarios and Exit Multiples assumptions from company history.
  */
 export function buildDefaultValuation(fundamentals: DeepDiveFundamentals): {
@@ -231,6 +384,13 @@ export function buildDefaultValuation(fundamentals: DeepDiveFundamentals): {
   exitMultiples: ExitMultiplesAssumptions;
 } {
   const anchors = fundamentals.anchors;
+  const { baseRevenue } = extractBaseInputs(fundamentals);
+  const { latestBookValue, bookValueCagr5Y } = computeHistoricalBookValueCagr(fundamentals.annuals);
+  const marketCap =
+    isFiniteNumber(fundamentals.marketCap) && fundamentals.marketCap > 0
+      ? fundamentals.marketCap
+      : null;
+
   const rawGrowth = firstFinite(
     [anchors.revenueCagr5Y, anchors.revenueCagr3Y, anchors.revenueCagr10Y],
     8,
@@ -287,13 +447,32 @@ export function buildDefaultValuation(fundamentals: DeepDiveFundamentals): {
     sbcAdjust: false,
   };
 
+  const bookValueGrowthPct = isFiniteNumber(bookValueCagr5Y)
+    ? clamp(round1(bookValueCagr5Y), -5, 30)
+    : clamp(round1(base.revenueGrowthPct * 0.8), 2, 15);
+
+  const targetPsMultiple =
+    marketCap !== null && baseRevenue > 0
+      ? clamp(round1(marketCap / baseRevenue), 1, 25)
+      : 5;
+
+  const targetPbMultiple =
+    marketCap !== null && latestBookValue !== null && latestBookValue > 0
+      ? clamp(round1(marketCap / latestBookValue), 0.5, 15)
+      : 2;
+
   const exitMultiples: ExitMultiplesAssumptions = {
+    multipleType: 'ev-fcf',
     horizonYears: 5,
     revenueGrowthPct: base.revenueGrowthPct,
     targetFcfMarginPct: base.targetFcfMarginPct,
     targetNetMarginPct: clamp(round1(rawNetMargin), 2, 55),
+    bookValueGrowthPct,
     targetEvFcfMultiple: 20,
     targetPeMultiple: 22,
+    targetPsMultiple,
+    targetPbMultiple,
+    discountRatePct: base.waccPct,
     shareChangePct: base.shareChangePct,
   };
 
@@ -641,6 +820,56 @@ export function computeReverseDCF(
   };
 }
 
+function extractLatestFiniteMetric(
+  annuals: AnnualFinancials[],
+  getter: (row: AnnualFinancials) => number | null,
+): number | null {
+  const sorted = [...annuals].sort((a, b) => a.fiscalYear - b.fiscalYear);
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    const val = getter(sorted[i]);
+    if (isFiniteNumber(val)) {
+      return val;
+    }
+  }
+  return null;
+}
+
+function computeCurrentMultiple(
+  fundamentals: DeepDiveFundamentals,
+  multipleType: ExitMultipleType,
+  baseRevenue: number,
+  baseBookValue: number | null,
+  netCash: number,
+): number | null {
+  const marketCap = fundamentals.marketCap;
+  if (!isFiniteNumber(marketCap) || marketCap <= 0) {
+    return null;
+  }
+
+  let multiple: number | null = null;
+  switch (multipleType) {
+    case 'ps':
+      multiple = baseRevenue > 0 ? marketCap / baseRevenue : null;
+      break;
+    case 'pb':
+      multiple = baseBookValue !== null && baseBookValue > 0 ? marketCap / baseBookValue : null;
+      break;
+    case 'pe': {
+      const latestNetIncome = extractLatestFiniteMetric(fundamentals.annuals, (r) => r.netIncome);
+      multiple = latestNetIncome !== null && latestNetIncome > 0 ? marketCap / latestNetIncome : null;
+      break;
+    }
+    case 'ev-fcf': {
+      const latestFcf = extractLatestFiniteMetric(fundamentals.annuals, (r) => r.freeCashFlow);
+      const ev = marketCap - netCash;
+      multiple = ev > 0 && latestFcf !== null && latestFcf > 0 ? ev / latestFcf : null;
+      break;
+    }
+  }
+
+  return multiple !== null && isFiniteNumber(multiple) ? multiple : null;
+}
+
 function buildExitProjection(
   futureMetricPerShare: number,
   futureEnterpriseValue: number | null,
@@ -648,8 +877,13 @@ function buildExitProjection(
   futureSharePrice: number,
   currentPrice: number,
   horizonYears: number,
+  discountRatePct: number,
 ): ExitMultipleProjection {
   const safePrice = Math.max(0, futureSharePrice);
+  const discountFactor = Math.pow(1 + discountRatePct / 100, horizonYears);
+  const presentFairValue = Math.max(0, safePrice / discountFactor);
+  const presentUpsidePct = computeUpsidePct(presentFairValue, currentPrice);
+  const marginOfSafetyPct = computeMarginOfSafetyPct(presentFairValue, currentPrice);
   const totalReturnPct = computeUpsidePct(safePrice, currentPrice);
   let annualizedIrrPct: number | null = null;
 
@@ -665,15 +899,23 @@ function buildExitProjection(
     futureEnterpriseValue,
     futureEquityValue: Math.max(0, futureEquityValue),
     futureSharePrice: safePrice,
+    presentFairValue,
+    presentUpsidePct,
+    marginOfSafetyPct,
     totalReturnPct,
     annualizedIrrPct,
   };
 }
 
 function buildInvalidExitResult(
+  multipleType: ExitMultipleType,
   horizonYears: 5 | 10,
+  discountRatePct: number,
   currentPrice: number,
+  baseRevenue: number,
+  baseBookValue: number | null,
   netCash: number,
+  currentMultiple: number | null,
   error: string,
 ): ExitMultiplesResult {
   const emptyProjection: ExitMultipleProjection = {
@@ -681,138 +923,251 @@ function buildInvalidExitResult(
     futureEnterpriseValue: null,
     futureEquityValue: 0,
     futureSharePrice: 0,
+    presentFairValue: 0,
+    presentUpsidePct: null,
+    marginOfSafetyPct: null,
     totalReturnPct: null,
     annualizedIrrPct: null,
   };
   return {
     valid: false,
     error,
+    multipleType,
     horizonYears,
+    discountRatePct: isFiniteNumber(discountRatePct) ? discountRatePct : 10,
     currentPrice,
-    baseRevenue: 0,
+    baseRevenue,
+    baseBookValue,
     projectedRevenue: 0,
     projectedFcf: 0,
     projectedNetIncome: 0,
+    projectedBookValue: 0,
     projectedShares: 0,
     netCash,
-    evFcf: emptyProjection,
-    pe: emptyProjection,
+    currentMultiple,
+    selected: emptyProjection,
   };
 }
 
 /**
- * Projects Year N revenue, FCF, Net Income, and share count to compute implied future
- * share prices, total return %, and annualized IRR under EV/FCF and P/E exit multiples.
+ * Projects Year N fundamentals for the selected exit multiple (EV/FCF, P/E, P/S, or P/B),
+ * computing implied future share price, discounted present fair value, upside, margin of safety,
+ * total return %, and annualized IRR.
  */
 export function computeExitMultiples(
   fundamentals: DeepDiveFundamentals,
   assumptions: ExitMultiplesAssumptions,
 ): ExitMultiplesResult {
   const { baseRevenue, dilutedShares, netCash, currentPrice } = extractBaseInputs(fundamentals);
-  const {
-    horizonYears,
-    revenueGrowthPct,
-    targetFcfMarginPct,
-    targetNetMarginPct,
-    targetEvFcfMultiple,
-    targetPeMultiple,
-    shareChangePct,
-  } = assumptions;
+  const { latestBookValue: baseBookValue } = computeHistoricalBookValueCagr(fundamentals.annuals);
 
-  if (!isFiniteNumber(baseRevenue) || baseRevenue <= 0) {
-    return buildInvalidExitResult(horizonYears, currentPrice, netCash, 'Latest revenue must be positive');
-  }
+  const multipleType: ExitMultipleType = isExitMultipleType(assumptions.multipleType)
+    ? assumptions.multipleType
+    : 'ev-fcf';
+  const horizonYears = assumptions.horizonYears;
+  const revenueGrowthPct = assumptions.revenueGrowthPct;
+  const targetFcfMarginPct = assumptions.targetFcfMarginPct;
+  const targetNetMarginPct = assumptions.targetNetMarginPct;
+  const targetEvFcfMultiple = assumptions.targetEvFcfMultiple;
+  const targetPeMultiple = assumptions.targetPeMultiple;
+  const shareChangePct = assumptions.shareChangePct;
+
+  const discountRatePct =
+    assumptions.discountRatePct == null ? 10 : assumptions.discountRatePct;
+  const bookValueGrowthPct =
+    assumptions.bookValueGrowthPct == null ? 8 : assumptions.bookValueGrowthPct;
+  const targetPsMultiple =
+    assumptions.targetPsMultiple == null ? 5 : assumptions.targetPsMultiple;
+  const targetPbMultiple =
+    assumptions.targetPbMultiple == null ? 2 : assumptions.targetPbMultiple;
+
+  const currentMultiple = computeCurrentMultiple(
+    fundamentals,
+    multipleType,
+    baseRevenue,
+    baseBookValue,
+    netCash,
+  );
+
+  const fail = (error: string): ExitMultiplesResult =>
+    buildInvalidExitResult(
+      multipleType,
+      horizonYears,
+      discountRatePct,
+      currentPrice,
+      baseRevenue,
+      baseBookValue,
+      netCash,
+      currentMultiple,
+      error,
+    );
+
+  // Common validation across all 4 multiples
   if (!isFiniteNumber(dilutedShares) || dilutedShares <= 0) {
-    return buildInvalidExitResult(horizonYears, currentPrice, netCash, 'Diluted shares must be positive');
+    return fail('Diluted shares must be positive');
   }
-  if (
-    !isFiniteNumber(horizonYears) ||
-    horizonYears <= 0 ||
-    !isFiniteNumber(revenueGrowthPct) ||
-    !isFiniteNumber(targetFcfMarginPct) ||
-    !isFiniteNumber(targetNetMarginPct) ||
-    !isFiniteNumber(targetEvFcfMultiple) ||
-    !isFiniteNumber(targetPeMultiple) ||
-    !isFiniteNumber(shareChangePct)
-  ) {
-    return buildInvalidExitResult(
-      horizonYears,
-      currentPrice,
-      netCash,
-      'All exit multiple assumptions must be finite numbers',
-    );
+  if (!isFiniteNumber(horizonYears) || horizonYears <= 0) {
+    return fail('Horizon years must be positive');
   }
-  if (revenueGrowthPct <= -100 || shareChangePct <= -100) {
-    return buildInvalidExitResult(
-      horizonYears,
-      currentPrice,
-      netCash,
-      'Growth and share change rates must be greater than -100%',
-    );
+  if (!isFiniteNumber(shareChangePct) || shareChangePct <= -100) {
+    return fail('Share change rate must be a finite number greater than -100%');
+  }
+  if (!isFiniteNumber(discountRatePct) || discountRatePct <= -100) {
+    return fail('Discount rate must be a finite number greater than -100%');
   }
 
-  const projectedRevenue = baseRevenue * Math.pow(1 + revenueGrowthPct / 100, horizonYears);
-  const projectedFcf = projectedRevenue * (targetFcfMarginPct / 100);
-  const projectedNetIncome = projectedRevenue * (targetNetMarginPct / 100);
   const projectedShares = dilutedShares * Math.pow(1 + shareChangePct / 100, horizonYears);
-
   if (!isFiniteNumber(projectedShares) || projectedShares <= 0) {
-    return buildInvalidExitResult(
-      horizonYears,
-      currentPrice,
-      netCash,
-      'Projected share count must be positive',
-    );
+    return fail('Projected share count must be positive');
   }
 
-  const futureEv = projectedFcf * targetEvFcfMultiple;
-  const evFcfEquity = Math.max(0, futureEv + netCash);
-  const evFcfPrice = Math.max(0, evFcfEquity / projectedShares);
-  const fcfPerShare = projectedFcf / projectedShares;
+  const discountFactor = Math.pow(1 + discountRatePct / 100, horizonYears);
+  if (!isFiniteNumber(discountFactor) || discountFactor <= 0) {
+    return fail('Discount factor must be positive');
+  }
 
-  const eps = projectedNetIncome / projectedShares;
-  const peEquity = Math.max(0, projectedNetIncome * targetPeMultiple);
-  const pePrice = Math.max(0, eps * targetPeMultiple);
+  // Scoped validation for the selected multiple
+  if (multipleType === 'pb') {
+    if (baseBookValue === null || !isFiniteNumber(baseBookValue) || baseBookValue <= 0) {
+      return fail('Latest book value (total assets minus total liabilities) must be positive for P/B');
+    }
+    if (!isFiniteNumber(bookValueGrowthPct) || bookValueGrowthPct <= -100) {
+      return fail('Book value growth rate must be a finite number greater than -100%');
+    }
+    if (!isFiniteNumber(targetPbMultiple) || targetPbMultiple < 0) {
+      return fail('Target P/B multiple must be a non-negative finite number');
+    }
+  } else {
+    if (!isFiniteNumber(baseRevenue) || baseRevenue <= 0) {
+      return fail('Latest revenue must be positive');
+    }
+    if (!isFiniteNumber(revenueGrowthPct) || revenueGrowthPct <= -100) {
+      return fail('Revenue growth rate must be a finite number greater than -100%');
+    }
+    if (multipleType === 'ev-fcf') {
+      if (!isFiniteNumber(targetFcfMarginPct)) {
+        return fail('Target FCF margin must be a finite number');
+      }
+      if (!isFiniteNumber(targetEvFcfMultiple) || targetEvFcfMultiple < 0) {
+        return fail('Target EV/FCF multiple must be a non-negative finite number');
+      }
+    } else if (multipleType === 'pe') {
+      if (!isFiniteNumber(targetNetMarginPct)) {
+        return fail('Target net margin must be a finite number');
+      }
+      if (!isFiniteNumber(targetPeMultiple) || targetPeMultiple < 0) {
+        return fail('Target P/E multiple must be a non-negative finite number');
+      }
+    } else if (multipleType === 'ps') {
+      if (!isFiniteNumber(targetPsMultiple) || targetPsMultiple < 0) {
+        return fail('Target P/S multiple must be a non-negative finite number');
+      }
+    }
+  }
+
+  // Compute projected fundamentals safely (non-active metrics default to 0 if unavailable)
+  const rawProjectedRevenue =
+    isFiniteNumber(baseRevenue) &&
+    baseRevenue > 0 &&
+    isFiniteNumber(revenueGrowthPct) &&
+    revenueGrowthPct > -100
+      ? baseRevenue * Math.pow(1 + revenueGrowthPct / 100, horizonYears)
+      : 0;
+  const projectedRevenue = isFiniteNumber(rawProjectedRevenue) ? rawProjectedRevenue : 0;
+
+  const rawProjectedFcf =
+    projectedRevenue > 0 && isFiniteNumber(targetFcfMarginPct)
+      ? projectedRevenue * (targetFcfMarginPct / 100)
+      : 0;
+  const projectedFcf = isFiniteNumber(rawProjectedFcf) ? rawProjectedFcf : 0;
+
+  const rawProjectedNetIncome =
+    projectedRevenue > 0 && isFiniteNumber(targetNetMarginPct)
+      ? projectedRevenue * (targetNetMarginPct / 100)
+      : 0;
+  const projectedNetIncome = isFiniteNumber(rawProjectedNetIncome) ? rawProjectedNetIncome : 0;
+
+  const rawProjectedBookValue =
+    baseBookValue !== null &&
+    baseBookValue > 0 &&
+    isFiniteNumber(bookValueGrowthPct) &&
+    bookValueGrowthPct > -100
+      ? baseBookValue * Math.pow(1 + bookValueGrowthPct / 100, horizonYears)
+      : 0;
+  const projectedBookValue = isFiniteNumber(rawProjectedBookValue) ? rawProjectedBookValue : 0;
+
+  // Verify the active projected base metric didn't overflow to Infinity
+  if (multipleType === 'pb' && !isFiniteNumber(rawProjectedBookValue)) {
+    return fail('Exit multiple calculation produced non-finite output');
+  }
+  if (multipleType !== 'pb' && !isFiniteNumber(rawProjectedRevenue)) {
+    return fail('Exit multiple calculation produced non-finite output');
+  }
+
+  let futureMetricPerShare: number;
+  let futureEnterpriseValue: number | null = null;
+  let futureEquityValue: number;
+
+  switch (multipleType) {
+    case 'ev-fcf': {
+      futureEnterpriseValue = projectedFcf * targetEvFcfMultiple;
+      futureEquityValue = Math.max(0, futureEnterpriseValue + netCash);
+      futureMetricPerShare = projectedFcf / projectedShares;
+      break;
+    }
+    case 'pe': {
+      futureEquityValue = Math.max(0, projectedNetIncome * targetPeMultiple);
+      futureMetricPerShare = projectedNetIncome / projectedShares;
+      break;
+    }
+    case 'ps': {
+      futureEquityValue = Math.max(0, projectedRevenue * targetPsMultiple);
+      futureMetricPerShare = projectedRevenue / projectedShares;
+      break;
+    }
+    case 'pb': {
+      futureEquityValue = Math.max(0, projectedBookValue * targetPbMultiple);
+      futureMetricPerShare = projectedBookValue / projectedShares;
+      break;
+    }
+  }
+
+  const futureSharePrice = Math.max(0, futureEquityValue / projectedShares);
+  const selected = buildExitProjection(
+    futureMetricPerShare,
+    futureEnterpriseValue,
+    futureEquityValue,
+    futureSharePrice,
+    currentPrice,
+    horizonYears,
+    discountRatePct,
+  );
 
   if (
-    !isFiniteNumber(projectedRevenue) ||
-    !isFiniteNumber(futureEv) ||
-    !isFiniteNumber(evFcfPrice) ||
-    !isFiniteNumber(pePrice)
+    !isFiniteNumber(selected.futureMetricPerShare) ||
+    !isFiniteNumber(selected.futureEquityValue) ||
+    !isFiniteNumber(selected.futureSharePrice) ||
+    !isFiniteNumber(selected.presentFairValue) ||
+    (selected.futureEnterpriseValue !== null && !isFiniteNumber(selected.futureEnterpriseValue))
   ) {
-    return buildInvalidExitResult(
-      horizonYears,
-      currentPrice,
-      netCash,
-      'Exit multiple calculation produced non-finite output',
-    );
+    return fail('Exit multiple calculation produced non-finite output');
   }
 
   return {
     valid: true,
+    multipleType,
     horizonYears,
+    discountRatePct,
     currentPrice,
     baseRevenue,
+    baseBookValue,
     projectedRevenue,
     projectedFcf,
     projectedNetIncome,
+    projectedBookValue,
     projectedShares,
     netCash,
-    evFcf: buildExitProjection(
-      fcfPerShare,
-      futureEv,
-      evFcfEquity,
-      evFcfPrice,
-      currentPrice,
-      horizonYears,
-    ),
-    pe: buildExitProjection(
-      eps,
-      null,
-      peEquity,
-      pePrice,
-      currentPrice,
-      horizonYears,
-    ),
+    currentMultiple,
+    selected,
   };
 }

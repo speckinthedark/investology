@@ -500,22 +500,53 @@ export interface DCFScenarioAssumptions {
   sbcAdjust: boolean;              // subtract latestSbcPctRevenue from projected FCF margin
 }
 
+export type ValuationModelType = 'dcf' | 'exit-multiple';
+export type ExitMultipleType = 'ev-fcf' | 'pe' | 'ps' | 'pb';
+
 export interface ExitMultiplesAssumptions {
+  multipleType?: ExitMultipleType;       // defaults to 'ev-fcf' on legacy docs
   horizonYears: 5 | 10;
-  revenueGrowthPct: number;
-  targetFcfMarginPct: number;
-  targetNetMarginPct: number;
-  targetEvFcfMultiple: number;
-  targetPeMultiple: number;
-  shareChangePct: number;
+  revenueGrowthPct: number;              // used by ev-fcf, pe, ps
+  targetFcfMarginPct: number;            // used by ev-fcf
+  targetNetMarginPct: number;            // used by pe
+  bookValueGrowthPct?: number;           // used by pb (seeded from historical BV CAGR)
+  targetEvFcfMultiple: number;           // used by ev-fcf
+  targetPeMultiple: number;              // used by pe
+  targetPsMultiple?: number;             // used by ps
+  targetPbMultiple?: number;             // used by pb
+  discountRatePct?: number;              // Target Return / Discount Rate % (all 4 multiples)
+  shareChangePct: number;                // annual share count change % (all 4 multiples)
 }
 
 export interface SavedValuation {
-  ticker: string;
+  id?: string;                           // Firestore doc ID: e.g. "AAPL" or "JPM__exit-pb"
+  ticker: string;                        // uppercase ticker, e.g. "JPM", "BRK-B"
+  modelType?: ValuationModelType;        // defaults to 'dcf' on legacy docs
+  exitMultipleType?: ExitMultipleType;   // present when modelType === 'exit-multiple'
   scenarios: Record<ScenarioKey, DCFScenarioAssumptions>;
   exitMultiples: ExitMultiplesAssumptions;
-  baseFairValue: number | null;     // cached at save time for instant Saved Models strip comparison
+  baseFairValue: number | null;          // cached DCF base PV or Exit Multiple discounted Present Fair Value
+  bearFairValue?: number | null;         // cached bear-case DCF fair value for portfolio sizing
+  bullFairValue?: number | null;         // cached bull-case DCF fair value for portfolio sizing
+  exitFuturePrice?: number | null;       // cached projected FY+N share price (exit-multiple only)
+  exitIrrPct?: number | null;            // cached annualized IRR % (exit-multiple only)
+  exitHorizonYears?: 5 | 10;             // cached horizon (exit-multiple only)
   priceAtSave: number | null;
   notes?: string;
+  updatedAt: string;
+}
+
+export type PositionMode = 'anchor' | 'active' | 'sell';
+export type ValuationBasis = 'base' | 'bear' | 'bull';
+
+export interface PortfolioManagementConfig {
+  modes: Record<string, PositionMode>;
+  candidates: string[];
+  selectedModels?: Record<string, string>; // UPPER_TICKER -> SavedValuation.id
+  maxPositionPct: number;
+  targetCashPct: number;
+  driftThresholdPct: number;
+  useBetaDamping: boolean;
+  valuationBasis: ValuationBasis;
   updatedAt: string;
 }

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { FundamentalsSource, Holding, SavedValuation, StockDetail, StockInsights } from '../../types';
 import { fetchStockDetail, fetchStockInsights } from '../../services/stockService';
 import { getCurrencyPrefix } from '../../lib/financialsChartData';
+import { getValuationModelLabel } from '../../lib/valuationMath';
 import { cn } from '../../lib/utils';
 import StockSearchBar from '../research/StockSearchBar';
 import StockHero from '../research/StockHero';
@@ -20,7 +21,7 @@ interface Props {
   valuations?: Record<string, SavedValuation>;
   initialTicker?: string | null;
   onTickerChange?: (ticker: string | null) => void;
-  onDeepDiveTicker?: (ticker: string) => void;
+  onDeepDiveTicker?: (ticker: string, modelId?: string) => void;
 }
 
 type Status = 'idle' | 'loading' | 'success' | 'error';
@@ -160,8 +161,12 @@ export default function ResearchTab({
   };
 
   const holding = detail ? holdings.find((h) => h.ticker === detail.ticker) : undefined;
+  const normalizedDetailTicker = detail ? detail.ticker.toUpperCase() : '';
   const savedValuation =
-    detail && valuations ? valuations[detail.ticker.toUpperCase()] : undefined;
+    detail && valuations && Object.prototype.hasOwnProperty.call(valuations, normalizedDetailTicker)
+      ? valuations[normalizedDetailTicker]
+      : undefined;
+  const savedModelLabel = savedValuation ? getValuationModelLabel(savedValuation) : null;
   const savedFairValue =
     savedValuation?.baseFairValue != null &&
     Number.isFinite(savedValuation.baseFairValue) &&
@@ -263,9 +268,10 @@ export default function ResearchTab({
                 {onDeepDiveTicker && savedFairValue !== null && savedUpsidePct !== null && (
                   <button
                     type="button"
-                    onClick={() => onDeepDiveTicker(detail.ticker)}
+                    onClick={() => onDeepDiveTicker(detail.ticker, savedValuation?.id)}
+                    title={`Open ${detail.ticker}${savedModelLabel ? ` (${savedModelLabel})` : ''} in Deep Dive`}
                     className={cn(
-                      'flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tracking-wide tabular-nums transition-colors',
+                      'flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tracking-wide tabular-nums transition-colors cursor-pointer',
                       savedUpsidePct >= 0
                         ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
                         : 'bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25',
@@ -273,7 +279,8 @@ export default function ResearchTab({
                   >
                     <Bookmark className="w-3 h-3" />
                     <span>
-                      Fair Value {getCurrencyPrefix(detail.currency || 'USD')}
+                      {savedModelLabel ? `${savedModelLabel} FV` : 'Fair Value'}{' '}
+                      {getCurrencyPrefix(detail.currency || 'USD')}
                       {savedFairValue.toLocaleString(undefined, {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2,

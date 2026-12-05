@@ -89,6 +89,13 @@ const NAV_COMMANDS: Omit<CommandItem, 'group' | 'kind'>[] = [
     keywords: ['earnings', 'prep', 'stories', 'quarterly'],
     actionId: 'earnings-prep',
   },
+  {
+    id: 'nav:portfolio-management',
+    label: 'Portfolio Management',
+    subtitle: 'Anchors, Conviction × Upside Sizing & Rebalance',
+    keywords: ['rebalance', 'sizing', 'anchor', 'allocation', 'management', 'portfolio'],
+    actionId: 'portfolio-management',
+  },
 ];
 
 const TICKER_QUERY_RE = /^[A-Za-z][A-Za-z0-9.-]{0,9}$/;

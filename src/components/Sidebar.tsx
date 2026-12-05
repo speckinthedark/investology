@@ -1,20 +1,21 @@
 import { useState } from 'react';
-import { LayoutDashboard, ArrowUpDown, TrendingUp, BrainCircuit, LogOut, RefreshCw, Search, Link, Newspaper } from 'lucide-react';
+import { LayoutDashboard, ArrowUpDown, TrendingUp, BrainCircuit, LogOut, RefreshCw, Search, Link, Newspaper, Scale } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { cn } from '../lib/utils';
 
-export type Tab = 'overview' | 'transactions' | 'performance' | 'deep-dive' | 'research' | 'connections' | 'earnings-prep';
+export type Tab = 'overview' | 'transactions' | 'performance' | 'deep-dive' | 'research' | 'connections' | 'earnings-prep' | 'portfolio-management';
 
 type DotStatus = 'connected' | 'error' | 'disconnected';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: React.ElementType }[] = [
-  { id: 'overview',      label: 'Overview',      icon: LayoutDashboard },
-  { id: 'transactions',  label: 'Transactions',  icon: ArrowUpDown },
-  { id: 'performance',   label: 'Performance',   icon: TrendingUp },
-  { id: 'research',      label: 'Research',      icon: Search },
-  { id: 'deep-dive',     label: 'Deep Dive',     icon: BrainCircuit },
-  { id: 'connections',   label: 'Connections',   icon: Link },
-  { id: 'earnings-prep', label: 'Earnings Prep', icon: Newspaper },
+  { id: 'overview',             label: 'Overview',       icon: LayoutDashboard },
+  { id: 'transactions',         label: 'Transactions',   icon: ArrowUpDown },
+  { id: 'performance',          label: 'Performance',    icon: TrendingUp },
+  { id: 'research',             label: 'Research',       icon: Search },
+  { id: 'deep-dive',            label: 'Deep Dive',      icon: BrainCircuit },
+  { id: 'connections',          label: 'Connections',    icon: Link },
+  { id: 'earnings-prep',        label: 'Earnings Prep',  icon: Newspaper },
+  { id: 'portfolio-management', label: 'Portfolio Mgmt', icon: Scale },
 ];
 
 interface Props {
