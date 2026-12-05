@@ -20,14 +20,24 @@ import {
   DCFScenarioAssumptions,
   DeepDiveFundamentals,
   ExitMultiplesAssumptions,
+  ExitMultipleType,
   FundamentalsSource,
   Holding,
   SavedValuation,
   ScenarioKey,
   StockData,
+  ValuationModelType,
 } from '../../types';
 import { fetchFundamentals } from '../../services/stockService';
-import { buildDefaultValuation, computeDCF } from '../../lib/valuationMath';
+import {
+  buildDefaultValuation,
+  computeDCF,
+  computeExitMultiples,
+  EXIT_MULTIPLE_TYPES,
+  getExitMultipleShortLabel,
+  getValuationModelLabel,
+  toValuationDocId,
+} from '../../lib/valuationMath';
 import TickerLogo from '../shared/TickerLogo';
 import HistoricalAnchorsStrip from '../deep-dive/HistoricalAnchorsStrip';
 import DCFCalculator from '../deep-dive/DCFCalculator';
@@ -38,16 +48,19 @@ import { cn } from '../../lib/utils';
 interface Props {
   holdings: Holding[];
   stockPrices: Record<string, StockData>;
-  valuations: Record<string, SavedValuation>;
-  onSaveValuation: (v: Omit<SavedValuation, 'updatedAt'>) => Promise<void>;
-  onDeleteValuation: (ticker: string) => Promise<void>;
+  valuationsList: SavedValuation[];
+  valuationsById: Record<string, SavedValuation>;
+  onSaveValuation: (v: Omit<SavedValuation, 'updatedAt'>) => Promise<string>;
+  onDeleteValuation: (docId: string) => Promise<void>;
   initialTicker?: string | null;
+  initialModelId?: string | null;
   onTickerChange?: (ticker: string | null) => void;
   onResearchTicker: (ticker: string) => void;
 }
 
 type LoadStatus = 'idle' | 'loading' | 'success' | 'error';
 type CalculatorTab = 'dcf' | 'reverse-dcf' | 'exit-multiples';
+type SlotKey = 'dcf' | `exit-${ExitMultipleType}`;
 
 const SOURCE_LABELS: Record<FundamentalsSource, string> = {
   edgar: 'EDGAR',
@@ -60,6 +73,41 @@ const SOURCE_BADGE_STYLES: Record<FundamentalsSource, string> = {
   fmp: 'bg-sky-500/15 border-sky-500/30 text-sky-300',
   yahoo: 'bg-zinc-800 border-zinc-700 text-zinc-300',
 };
+
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function getExitSlotKey(multipleType: ExitMultipleType): SlotKey {
+  return `exit-${multipleType}`;
+}
+
+function createEmptyExitNotes(): Record<ExitMultipleType, string> {
+  return { 'ev-fcf': '', pe: '', ps: '', pb: '' };
+}
+
+function createEmptyExitDirty(): Record<ExitMultipleType, boolean> {
+  return { 'ev-fcf': false, pe: false, ps: false, pb: false };
+}
+
+function getModelBadgeClass(
+  valuation: Pick<SavedValuation, 'modelType' | 'exitMultipleType'>,
+): string {
+  if (valuation.modelType === 'exit-multiple') {
+    switch (valuation.exitMultipleType) {
+      case 'pe':
+        return 'bg-sky-500/15 border-sky-500/30 text-sky-300';
+      case 'ps':
+        return 'bg-amber-500/15 border-amber-500/30 text-amber-300';
+      case 'pb':
+        return 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
+      case 'ev-fcf':
+      default:
+        return 'bg-purple-500/15 border-purple-500/30 text-purple-300';
+    }
+  }
+  return 'bg-violet-500/15 border-violet-500/30 text-violet-300';
+}
 
 function getCurrencyPrefix(currency: string): string {
   const code = (currency || 'USD').toUpperCase();
@@ -82,11 +130,29 @@ function formatPrice(value: number | null | undefined, currency = 'USD'): string
 
 function formatSignedPct(value: number | null | undefined, digits = 1): string {
   if (value == null || !Number.isFinite(value)) return '—';
-  const sign = value > 0 ? '+' : '';
-  return `${sign}${value.toLocaleString(undefined, {
+  const zeroThreshold = 0.5 * Math.pow(10, -digits);
+  const normalized = Math.abs(value) < zeroThreshold ? 0 : value;
+  const sign = normalized > 0 ? '+' : '';
+  return `${sign}${normalized.toLocaleString(undefined, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })}%`;
+}
+
+function getSignedTextClass(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return 'text-zinc-500';
+  if (value > 0.05) return 'text-emerald-400';
+  if (value < -0.05) return 'text-rose-400';
+  return 'text-zinc-300';
+}
+
+function getSignedPillClass(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) {
+    return 'bg-zinc-800/80 border-zinc-700 text-zinc-400';
+  }
+  if (value > 0.05) return 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
+  if (value < -0.05) return 'bg-rose-500/15 border-rose-500/30 text-rose-300';
+  return 'bg-zinc-800/80 border-zinc-700 text-zinc-300';
 }
 
 function formatSavedDate(iso: string): string {
@@ -112,10 +178,12 @@ function cloneScenarios(
 export default function DeepDiveTab({
   holdings,
   stockPrices,
-  valuations,
+  valuationsList,
+  valuationsById,
   onSaveValuation,
   onDeleteValuation,
   initialTicker,
+  initialModelId,
   onTickerChange,
   onResearchTicker,
 }: Props) {
@@ -125,29 +193,50 @@ export default function DeepDiveTab({
   );
   const [errorMsg, setErrorMsg] = useState('');
   const [fundamentals, setFundamentals] = useState<DeepDiveFundamentals | null>(null);
+
+  // Per-slot draft state: DCF
   const [scenarios, setScenarios] = useState<Record<ScenarioKey, DCFScenarioAssumptions> | null>(
     null,
   );
-  const [exitMultiples, setExitMultiples] = useState<ExitMultiplesAssumptions | null>(null);
-  const [notes, setNotes] = useState('');
-  const [showNotes, setShowNotes] = useState(false);
+  const [dcfNotes, setDcfNotes] = useState('');
+  const [dcfDirty, setDcfDirty] = useState(false);
 
+  // Per-slot draft state: Exit Multiples (4 independent slots)
+  const [activeMultipleType, setActiveMultipleType] = useState<ExitMultipleType>('ev-fcf');
+  const [exitDrafts, setExitDrafts] = useState<Record<
+    ExitMultipleType,
+    ExitMultiplesAssumptions
+  > | null>(null);
+  const [exitNotes, setExitNotes] = useState<Record<ExitMultipleType, string>>(createEmptyExitNotes);
+  const [exitDirty, setExitDirty] = useState<Record<ExitMultipleType, boolean>>(createEmptyExitDirty);
+
+  const [showNotes, setShowNotes] = useState(false);
   const [activeScenario, setActiveScenario] = useState<ScenarioKey>('base');
   const [activeCalcTab, setActiveCalcTab] = useState<CalculatorTab>('dcf');
 
   const [isRefreshingFinancials, setIsRefreshingFinancials] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const mountedRef = useRef(true);
   const requestIdRef = useRef(0);
   const loadingTickerRef = useRef<string | null>(null);
   const loadedTickerRef = useRef<string | null>(null);
-  const hasUserEditedRef = useRef(false);
-  const hydratedFromSavedRef = useRef<string | null>(null);
-  const valuationsRef = useRef(valuations);
-  valuationsRef.current = valuations;
+  const dirtySlotsRef = useRef<Set<SlotKey>>(new Set());
+  const hydratedSlotsRef = useRef<Set<SlotKey>>(new Set());
+  const slotEditVersionRef = useRef<Partial<Record<SlotKey, number>>>({});
+  const lastAppliedInitialModelIdRef = useRef<string | null>(null);
+
+  const valuationsByIdRef = useRef(valuationsById);
+  valuationsByIdRef.current = valuationsById;
+  const activeCalcTabRef = useRef(activeCalcTab);
+  activeCalcTabRef.current = activeCalcTab;
+  const activeMultipleTypeRef = useRef(activeMultipleType);
+  activeMultipleTypeRef.current = activeMultipleType;
+  const dcfNotesRef = useRef(dcfNotes);
+  dcfNotesRef.current = dcfNotes;
+  const exitNotesRef = useRef(exitNotes);
+  exitNotesRef.current = exitNotes;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -156,18 +245,64 @@ export default function DeepDiveTab({
     };
   }, []);
 
+  const resolveModelRoute = useCallback(
+    (modelId: string): { tab: CalculatorTab; multipleType?: ExitMultipleType } => {
+      const saved = getOwn(valuationsByIdRef.current, modelId);
+      if (saved) {
+        if (saved.modelType === 'exit-multiple') {
+          return {
+            tab: 'exit-multiples',
+            multipleType: saved.exitMultipleType ?? 'ev-fcf',
+          };
+        }
+        return { tab: 'dcf' };
+      }
+
+      const normalizedId = modelId.trim().toLowerCase();
+      for (const multipleType of EXIT_MULTIPLE_TYPES) {
+        if (normalizedId.endsWith(`__exit-${multipleType}`)) {
+          return { tab: 'exit-multiples', multipleType };
+        }
+      }
+      return { tab: 'dcf' };
+    },
+    [],
+  );
+
+  const applyModelRoute = useCallback(
+    (modelId: string, openNotesIfPresent = false) => {
+      const route = resolveModelRoute(modelId);
+      setActiveCalcTab(route.tab);
+      if (route.tab === 'exit-multiples' && route.multipleType) {
+        setActiveMultipleType(route.multipleType);
+        if (openNotesIfPresent && exitNotesRef.current[route.multipleType]?.trim()) {
+          setShowNotes(true);
+        }
+      } else if (openNotesIfPresent && dcfNotesRef.current.trim()) {
+        setShowNotes(true);
+      }
+      return route;
+    },
+    [resolveModelRoute],
+  );
+
   const resetToIdle = useCallback(() => {
     requestIdRef.current += 1;
     loadingTickerRef.current = null;
     loadedTickerRef.current = null;
-    hasUserEditedRef.current = false;
-    hydratedFromSavedRef.current = null;
+    dirtySlotsRef.current = new Set();
+    hydratedSlotsRef.current = new Set();
+    slotEditVersionRef.current = {};
+    lastAppliedInitialModelIdRef.current = null;
+
     setFundamentals(null);
     setScenarios(null);
-    setExitMultiples(null);
-    setNotes('');
+    setDcfNotes('');
+    setDcfDirty(false);
+    setExitDrafts(null);
+    setExitNotes(createEmptyExitNotes());
+    setExitDirty(createEmptyExitDirty());
     setShowNotes(false);
-    setHasUnsavedChanges(false);
     setIsRefreshingFinancials(false);
     setIsSaving(false);
     setIsDeleting(false);
@@ -175,98 +310,234 @@ export default function DeepDiveTab({
     setStatus('idle');
   }, []);
 
-  const loadTicker = useCallback(async (normalizedTicker: string) => {
-    const reqId = ++requestIdRef.current;
-    loadingTickerRef.current = normalizedTicker;
-    loadedTickerRef.current = null;
-    hasUserEditedRef.current = false;
-    hydratedFromSavedRef.current = null;
+  const loadTicker = useCallback(
+    async (normalizedTicker: string, targetModelId?: string | null) => {
+      const reqId = ++requestIdRef.current;
+      loadingTickerRef.current = normalizedTicker;
+      loadedTickerRef.current = null;
+      dirtySlotsRef.current = new Set();
+      hydratedSlotsRef.current = new Set();
+      slotEditVersionRef.current = {};
 
-    setStatus('loading');
-    setErrorMsg('');
-    setFundamentals(null);
-    setScenarios(null);
-    setExitMultiples(null);
-    setNotes('');
-    setShowNotes(false);
-    setHasUnsavedChanges(false);
-    setIsRefreshingFinancials(false);
-    setIsSaving(false);
-    setIsDeleting(false);
-    setActiveScenario('base');
-
-    try {
-      const data = await fetchFundamentals(normalizedTicker);
-      if (!mountedRef.current || reqId !== requestIdRef.current) return;
-
-      const canonicalTicker = data.ticker.trim().toUpperCase();
-      loadingTickerRef.current = null;
-      loadedTickerRef.current = canonicalTicker;
-
-      const saved =
-        valuationsRef.current[canonicalTicker] ?? valuationsRef.current[normalizedTicker];
-      if (saved) {
-        setScenarios(cloneScenarios(saved.scenarios));
-        setExitMultiples({ ...saved.exitMultiples });
-        setNotes(saved.notes ?? '');
-        setShowNotes(Boolean(saved.notes?.trim()));
-        hydratedFromSavedRef.current = canonicalTicker;
-      } else {
-        const defaults = buildDefaultValuation(data);
-        setScenarios(defaults.scenarios);
-        setExitMultiples(defaults.exitMultiples);
-        setNotes('');
-        setShowNotes(false);
-        hydratedFromSavedRef.current = null;
+      let resolvedRoute: { tab: CalculatorTab; multipleType?: ExitMultipleType } | null = null;
+      if (targetModelId?.trim()) {
+        resolvedRoute = applyModelRoute(targetModelId.trim(), false);
       }
 
-      setFundamentals(data);
-      setStatus('success');
-    } catch (err) {
-      if (!mountedRef.current || reqId !== requestIdRef.current) return;
-      loadingTickerRef.current = null;
-      loadedTickerRef.current = null;
-      setErrorMsg(
-        err instanceof Error ? err.message : `Failed to load fundamentals for ${normalizedTicker}`,
-      );
-      setStatus('error');
-    }
-  }, []);
+      setStatus('loading');
+      setErrorMsg('');
+      setFundamentals(null);
+      setScenarios(null);
+      setDcfNotes('');
+      setDcfDirty(false);
+      setExitDrafts(null);
+      setExitNotes(createEmptyExitNotes());
+      setExitDirty(createEmptyExitDirty());
+      setShowNotes(false);
+      setIsRefreshingFinancials(false);
+      setIsSaving(false);
+      setIsDeleting(false);
+      setActiveScenario('base');
 
-  // Hydrate saved model if Firestore snapshot arrives after fundamentals load (e.g. direct URL load)
+      try {
+        const data = await fetchFundamentals(normalizedTicker);
+        if (!mountedRef.current || reqId !== requestIdRef.current) return;
+
+        const canonicalTicker = data.ticker.trim().toUpperCase();
+        loadingTickerRef.current = null;
+        loadedTickerRef.current = canonicalTicker;
+
+        const defaults = buildDefaultValuation(data);
+        const byId = valuationsByIdRef.current;
+
+        // Hydrate DCF slot
+        const savedDcf =
+          getOwn(byId, toValuationDocId(canonicalTicker, 'dcf')) ??
+          getOwn(byId, toValuationDocId(normalizedTicker, 'dcf'));
+
+        let initialScenarios: Record<ScenarioKey, DCFScenarioAssumptions>;
+        let initialDcfNotes: string;
+        if (savedDcf) {
+          initialScenarios = cloneScenarios(savedDcf.scenarios);
+          initialDcfNotes = savedDcf.notes ?? '';
+          hydratedSlotsRef.current.add('dcf');
+        } else {
+          initialScenarios = defaults.scenarios;
+          initialDcfNotes = '';
+        }
+
+        // Hydrate all 4 Exit Multiple slots independently
+        const initialExitDrafts = {} as Record<ExitMultipleType, ExitMultiplesAssumptions>;
+        const initialExitNotes = createEmptyExitNotes();
+
+        for (const m of EXIT_MULTIPLE_TYPES) {
+          const savedExit =
+            getOwn(byId, toValuationDocId(canonicalTicker, 'exit-multiple', m)) ??
+            getOwn(byId, toValuationDocId(normalizedTicker, 'exit-multiple', m));
+          if (savedExit) {
+            initialExitDrafts[m] = {
+              ...defaults.exitMultiples,
+              ...savedExit.exitMultiples,
+              multipleType: m,
+            };
+            initialExitNotes[m] = savedExit.notes ?? '';
+            hydratedSlotsRef.current.add(getExitSlotKey(m));
+          } else {
+            initialExitDrafts[m] = {
+              ...defaults.exitMultiples,
+              multipleType: m,
+            };
+            initialExitNotes[m] = '';
+          }
+        }
+
+        const effectiveTab = resolvedRoute?.tab ?? activeCalcTabRef.current;
+        const effectiveMultiple = resolvedRoute?.multipleType ?? activeMultipleTypeRef.current;
+        const activeInitialNotes =
+          effectiveTab === 'exit-multiples'
+            ? initialExitNotes[effectiveMultiple]
+            : initialDcfNotes;
+
+        setScenarios(initialScenarios);
+        setDcfNotes(initialDcfNotes);
+        setDcfDirty(false);
+        setExitDrafts(initialExitDrafts);
+        setExitNotes(initialExitNotes);
+        setExitDirty(createEmptyExitDirty());
+        setShowNotes(Boolean(activeInitialNotes.trim()));
+        setFundamentals(data);
+        setStatus('success');
+      } catch (err) {
+        if (!mountedRef.current || reqId !== requestIdRef.current) return;
+        loadingTickerRef.current = null;
+        loadedTickerRef.current = null;
+        setErrorMsg(
+          err instanceof Error ? err.message : `Failed to load fundamentals for ${normalizedTicker}`,
+        );
+        setStatus('error');
+      }
+    },
+    [applyModelRoute],
+  );
+
+  // Late Firestore snapshot hydration: hydrate only slots not yet hydrated AND not dirty
   useEffect(() => {
     if (status !== 'success' || !fundamentals) return;
     const ticker = fundamentals.ticker.trim().toUpperCase();
-    const saved = valuations[ticker];
-    if (!saved) return;
-    if (hasUserEditedRef.current || hydratedFromSavedRef.current === ticker) return;
 
-    setScenarios(cloneScenarios(saved.scenarios));
-    setExitMultiples({ ...saved.exitMultiples });
-    setNotes(saved.notes ?? '');
-    setShowNotes(Boolean(saved.notes?.trim()));
-    hydratedFromSavedRef.current = ticker;
-  }, [status, fundamentals, valuations]);
+    // DCF slot
+    if (!dirtySlotsRef.current.has('dcf') && !hydratedSlotsRef.current.has('dcf')) {
+      const savedDcf = getOwn(valuationsById, toValuationDocId(ticker, 'dcf'));
+      if (savedDcf) {
+        const nextDcfNotes = savedDcf.notes ?? '';
+        hydratedSlotsRef.current.add('dcf');
+        setScenarios(cloneScenarios(savedDcf.scenarios));
+        setDcfNotes(nextDcfNotes);
+        if (activeCalcTabRef.current !== 'exit-multiples' && nextDcfNotes.trim()) {
+          setShowNotes(true);
+        }
+      }
+    }
 
-  // Sync with URL initialTicker
+    // Exit Multiple slots
+    let defaultsCache: ReturnType<typeof buildDefaultValuation> | null = null;
+    const draftUpdates: Partial<Record<ExitMultipleType, ExitMultiplesAssumptions>> = {};
+    const noteUpdates: Partial<Record<ExitMultipleType, string>> = {};
+    let hasExitUpdate = false;
+    let shouldOpenNotes = false;
+
+    for (const m of EXIT_MULTIPLE_TYPES) {
+      const slotKey = getExitSlotKey(m);
+      if (dirtySlotsRef.current.has(slotKey) || hydratedSlotsRef.current.has(slotKey)) {
+        continue;
+      }
+      const savedExit = getOwn(valuationsById, toValuationDocId(ticker, 'exit-multiple', m));
+      if (!savedExit) continue;
+
+      if (!defaultsCache) {
+        defaultsCache = buildDefaultValuation(fundamentals);
+      }
+      const nextNotes = savedExit.notes ?? '';
+      hydratedSlotsRef.current.add(slotKey);
+      draftUpdates[m] = {
+        ...defaultsCache.exitMultiples,
+        ...savedExit.exitMultiples,
+        multipleType: m,
+      };
+      noteUpdates[m] = nextNotes;
+      hasExitUpdate = true;
+      if (
+        activeCalcTabRef.current === 'exit-multiples' &&
+        activeMultipleTypeRef.current === m &&
+        nextNotes.trim()
+      ) {
+        shouldOpenNotes = true;
+      }
+    }
+
+    if (hasExitUpdate) {
+      setExitDrafts((prev) => (prev ? { ...prev, ...draftUpdates } : prev));
+      setExitNotes((prev) => ({ ...prev, ...noteUpdates }));
+      if (shouldOpenNotes) {
+        setShowNotes(true);
+      }
+    }
+  }, [status, fundamentals, valuationsById]);
+
+  // Sync with URL initialTicker & initialModelId (including same-ticker model routing)
   useEffect(() => {
-    const normalized = initialTicker?.trim().toUpperCase() || null;
-    if (!normalized) {
+    const normalizedTicker = initialTicker?.trim().toUpperCase() || null;
+    const normalizedModelId = initialModelId?.trim() || null;
+
+    if (!normalizedTicker) {
       resetToIdle();
       return;
     }
-    if (normalized === loadedTickerRef.current || normalized === loadingTickerRef.current) {
+
+    if (
+      normalizedTicker === loadedTickerRef.current ||
+      normalizedTicker === loadingTickerRef.current
+    ) {
+      if (normalizedModelId) {
+        if (normalizedModelId !== lastAppliedInitialModelIdRef.current) {
+          lastAppliedInitialModelIdRef.current = normalizedModelId;
+          applyModelRoute(normalizedModelId, true);
+        }
+      } else {
+        lastAppliedInitialModelIdRef.current = null;
+      }
       return;
     }
-    void loadTicker(normalized);
-  }, [initialTicker, loadTicker, resetToIdle]);
+
+    lastAppliedInitialModelIdRef.current = normalizedModelId;
+    void loadTicker(normalizedTicker, normalizedModelId);
+  }, [initialTicker, initialModelId, applyModelRoute, loadTicker, resetToIdle]);
 
   const handleSelectTicker = (rawTicker: string) => {
     const normalized = rawTicker.trim().toUpperCase();
     if (!normalized) return;
     setSearchInput('');
+    if (normalized === loadedTickerRef.current && status === 'success') {
+      return;
+    }
     void loadTicker(normalized);
     onTickerChange?.(normalized);
+  };
+
+  const handleSelectSavedModel = (saved: SavedValuation) => {
+    const ticker = saved.ticker.trim().toUpperCase();
+    if (!ticker) return;
+    const docId =
+      saved.id ?? toValuationDocId(ticker, saved.modelType ?? 'dcf', saved.exitMultipleType);
+    setSearchInput('');
+
+    if (ticker === loadedTickerRef.current && status === 'success') {
+      applyModelRoute(docId, true);
+      return;
+    }
+
+    void loadTicker(ticker, docId);
+    onTickerChange?.(ticker);
   };
 
   const handleBackToWorkbench = () => {
@@ -289,7 +560,7 @@ export default function DeepDiveTab({
       ) {
         return;
       }
-      // Preserve current user assumptions & notes — only update fundamentals
+      // Preserve current user assumptions & notes across all slots — only update fundamentals
       setFundamentals(freshData);
       toast.success(`Refreshed ${targetTicker} financials`);
     } catch (err) {
@@ -305,60 +576,169 @@ export default function DeepDiveTab({
   };
 
   const handleScenarioChange = (scenarioKey: ScenarioKey, next: DCFScenarioAssumptions) => {
-    hasUserEditedRef.current = true;
-    setHasUnsavedChanges(true);
+    dirtySlotsRef.current.add('dcf');
+    slotEditVersionRef.current.dcf = (slotEditVersionRef.current.dcf ?? 0) + 1;
+    setDcfDirty(true);
     setScenarios((prev) => (prev ? { ...prev, [scenarioKey]: next } : prev));
   };
 
   const handleExitMultiplesChange = (next: ExitMultiplesAssumptions) => {
-    hasUserEditedRef.current = true;
-    setHasUnsavedChanges(true);
-    setExitMultiples(next);
+    const multiple = activeMultipleType;
+    const slotKey = getExitSlotKey(multiple);
+    dirtySlotsRef.current.add(slotKey);
+    slotEditVersionRef.current[slotKey] = (slotEditVersionRef.current[slotKey] ?? 0) + 1;
+    setExitDirty((prev) => ({ ...prev, [multiple]: true }));
+    setExitDrafts((prev) =>
+      prev ? { ...prev, [multiple]: { ...next, multipleType: multiple } } : prev,
+    );
   };
+
+  const handleNotesChange = (value: string) => {
+    if (activeCalcTab === 'exit-multiples') {
+      const multiple = activeMultipleType;
+      const slotKey = getExitSlotKey(multiple);
+      dirtySlotsRef.current.add(slotKey);
+      slotEditVersionRef.current[slotKey] = (slotEditVersionRef.current[slotKey] ?? 0) + 1;
+      setExitDirty((prev) => ({ ...prev, [multiple]: true }));
+      setExitNotes((prev) => ({ ...prev, [multiple]: value }));
+    } else {
+      dirtySlotsRef.current.add('dcf');
+      slotEditVersionRef.current.dcf = (slotEditVersionRef.current.dcf ?? 0) + 1;
+      setDcfDirty(true);
+      setDcfNotes(value);
+    }
+  };
+
+  // Active slot derivation
+  const isExitTab = activeCalcTab === 'exit-multiples';
+  const activeTicker = fundamentals ? fundamentals.ticker.trim().toUpperCase() : '';
+  const activeModelType: ValuationModelType = isExitTab ? 'exit-multiple' : 'dcf';
+  const activeSlotKey: SlotKey = isExitTab ? getExitSlotKey(activeMultipleType) : 'dcf';
+  const activeDocId = activeTicker
+    ? toValuationDocId(activeTicker, activeModelType, isExitTab ? activeMultipleType : undefined)
+    : '';
+  const savedForActiveSlot = activeDocId ? getOwn(valuationsById, activeDocId) : undefined;
+  const activeShortLabel = isExitTab ? getExitMultipleShortLabel(activeMultipleType) : 'DCF';
+  const activeNotes = isExitTab ? exitNotes[activeMultipleType] : dcfNotes;
+  const activeDirty = isExitTab ? exitDirty[activeMultipleType] : dcfDirty;
+
+  const savedMultiplesSet = useMemo(() => {
+    const set = new Set<ExitMultipleType>();
+    if (!activeTicker) return set;
+    for (const m of EXIT_MULTIPLE_TYPES) {
+      const docId = toValuationDocId(activeTicker, 'exit-multiple', m);
+      if (getOwn(valuationsById, docId)) {
+        set.add(m);
+      }
+    }
+    return set;
+  }, [activeTicker, valuationsById]);
 
   const handleResetDefaults = () => {
     if (!fundamentals) return;
     const defaults = buildDefaultValuation(fundamentals);
-    hasUserEditedRef.current = true;
-    setHasUnsavedChanges(true);
-    setScenarios(defaults.scenarios);
-    setExitMultiples(defaults.exitMultiples);
-    toast.info(`Reset ${fundamentals.ticker} assumptions to historical defaults`);
+    if (isExitTab) {
+      const multiple = activeMultipleType;
+      const slotKey = getExitSlotKey(multiple);
+      dirtySlotsRef.current.add(slotKey);
+      slotEditVersionRef.current[slotKey] = (slotEditVersionRef.current[slotKey] ?? 0) + 1;
+      setExitDirty((prev) => ({ ...prev, [multiple]: true }));
+      setExitDrafts((prev) =>
+        prev
+          ? {
+              ...prev,
+              [multiple]: { ...defaults.exitMultiples, multipleType: multiple },
+            }
+          : prev,
+      );
+      toast.info(
+        `Reset ${fundamentals.ticker} ${getExitMultipleShortLabel(multiple)} assumptions to historical defaults`,
+      );
+    } else {
+      dirtySlotsRef.current.add('dcf');
+      slotEditVersionRef.current.dcf = (slotEditVersionRef.current.dcf ?? 0) + 1;
+      setDcfDirty(true);
+      setScenarios(defaults.scenarios);
+      toast.info(`Reset ${fundamentals.ticker} DCF assumptions to historical defaults`);
+    }
   };
 
   const handleSaveModel = async () => {
-    if (!fundamentals || !scenarios || !exitMultiples || isSaving) return;
+    if (!fundamentals || !scenarios || !exitDrafts || !activeDocId || isSaving || isDeleting) return;
+
     const activeReqId = requestIdRef.current;
     const targetTicker = fundamentals.ticker.trim().toUpperCase();
-    const prevHydrated = hydratedFromSavedRef.current;
-    const baseResult = computeDCF(fundamentals, scenarios.base);
-    const bearResult = computeDCF(fundamentals, scenarios.bear);
-    const bullResult = computeDCF(fundamentals, scenarios.bull);
-    // Mark hydrated before writing so Firestore's optimistic onSnapshot cannot re-hydrate mid-save
-    hydratedFromSavedRef.current = targetTicker;
+    const savingExitTab = isExitTab;
+    const savingMultiple = activeMultipleType;
+    const slotKey = activeSlotKey;
+    const docId = activeDocId;
+    const activeExitDraft = exitDrafts[savingMultiple];
+    const activeNoteText = savingExitTab ? exitNotes[savingMultiple] : dcfNotes;
+    const priceAtSave =
+      Number.isFinite(fundamentals.price) && fundamentals.price > 0 ? fundamentals.price : null;
+
+    const wasHydrated = hydratedSlotsRef.current.has(slotKey);
+    const versionAtSave = slotEditVersionRef.current[slotKey] ?? 0;
+
+    // Mark active slot hydrated before writing so Firestore's optimistic onSnapshot never re-hydrates mid-save
+    hydratedSlotsRef.current.add(slotKey);
     setIsSaving(true);
+
     try {
-      await onSaveValuation({
-        ticker: fundamentals.ticker,
-        scenarios,
-        exitMultiples,
-        baseFairValue: baseResult.valid ? baseResult.impliedSharePrice : null,
-        bearFairValue: bearResult.valid ? bearResult.impliedSharePrice : null,
-        bullFairValue: bullResult.valid ? bullResult.impliedSharePrice : null,
-        priceAtSave:
-          Number.isFinite(fundamentals.price) && fundamentals.price > 0
-            ? fundamentals.price
-            : null,
-        notes: notes.trim() ? notes.trim() : undefined,
-      });
+      if (savingExitTab) {
+        const normalizedExitDraft: ExitMultiplesAssumptions = {
+          ...activeExitDraft,
+          multipleType: savingMultiple,
+        };
+        const exitRes = computeExitMultiples(fundamentals, normalizedExitDraft);
+        await onSaveValuation({
+          id: docId,
+          ticker: targetTicker,
+          modelType: 'exit-multiple',
+          exitMultipleType: savingMultiple,
+          scenarios,
+          exitMultiples: normalizedExitDraft,
+          baseFairValue: exitRes.valid ? exitRes.selected.presentFairValue : null,
+          bearFairValue: null,
+          bullFairValue: null,
+          exitFuturePrice: exitRes.valid ? exitRes.selected.futureSharePrice : null,
+          exitIrrPct: exitRes.valid ? exitRes.selected.annualizedIrrPct : null,
+          exitHorizonYears: normalizedExitDraft.horizonYears,
+          priceAtSave,
+          notes: activeNoteText.trim() ? activeNoteText.trim() : undefined,
+        });
+      } else {
+        const baseResult = computeDCF(fundamentals, scenarios.base);
+        const bearResult = computeDCF(fundamentals, scenarios.bear);
+        const bullResult = computeDCF(fundamentals, scenarios.bull);
+        await onSaveValuation({
+          id: docId,
+          ticker: targetTicker,
+          modelType: 'dcf',
+          scenarios,
+          exitMultiples: activeExitDraft,
+          baseFairValue: baseResult.valid ? baseResult.impliedSharePrice : null,
+          bearFairValue: bearResult.valid ? bearResult.impliedSharePrice : null,
+          bullFairValue: bullResult.valid ? bullResult.impliedSharePrice : null,
+          priceAtSave,
+          notes: activeNoteText.trim() ? activeNoteText.trim() : undefined,
+        });
+      }
+
       if (mountedRef.current && requestIdRef.current === activeReqId) {
-        hasUserEditedRef.current = false;
-        hydratedFromSavedRef.current = targetTicker;
-        setHasUnsavedChanges(false);
+        hydratedSlotsRef.current.add(slotKey);
+        if ((slotEditVersionRef.current[slotKey] ?? 0) === versionAtSave) {
+          dirtySlotsRef.current.delete(slotKey);
+          if (savingExitTab) {
+            setExitDirty((prev) => ({ ...prev, [savingMultiple]: false }));
+          } else {
+            setDcfDirty(false);
+          }
+        }
       }
     } catch {
-      if (mountedRef.current && requestIdRef.current === activeReqId) {
-        hydratedFromSavedRef.current = prevHydrated;
+      if (mountedRef.current && requestIdRef.current === activeReqId && !wasHydrated) {
+        hydratedSlotsRef.current.delete(slotKey);
       }
       // Toast handled by useValuations
     } finally {
@@ -369,14 +749,24 @@ export default function DeepDiveTab({
   };
 
   const handleDeleteSaved = async () => {
-    if (!fundamentals || isDeleting) return;
+    if (!fundamentals || !activeDocId || isSaving || isDeleting) return;
     const activeReqId = requestIdRef.current;
+    const slotKey = activeSlotKey;
+    const docId = activeDocId;
+    const deletingExitTab = isExitTab;
+    const deletingMultiple = activeMultipleType;
+
     setIsDeleting(true);
     try {
-      await onDeleteValuation(fundamentals.ticker);
+      await onDeleteValuation(docId);
       if (mountedRef.current && requestIdRef.current === activeReqId) {
-        hydratedFromSavedRef.current = null;
-        hasUserEditedRef.current = true;
+        hydratedSlotsRef.current.delete(slotKey);
+        dirtySlotsRef.current.add(slotKey);
+        if (deletingExitTab) {
+          setExitDirty((prev) => ({ ...prev, [deletingMultiple]: true }));
+        } else {
+          setDcfDirty(true);
+        }
       }
     } catch {
       // Toast handled by useValuations
@@ -387,24 +777,12 @@ export default function DeepDiveTab({
     }
   };
 
-  const savedModelsList = useMemo(
-    () =>
-      Object.values(valuations).sort(
-        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-      ),
-    [valuations],
-  );
-
   const holdingTickersSet = useMemo(
     () => new Set(holdings.map((h) => h.ticker.toUpperCase())),
     [holdings],
   );
 
-  const savedForCurrent = fundamentals
-    ? valuations[fundamentals.ticker.trim().toUpperCase()]
-    : undefined;
-
-  const isPositiveChange = (fundamentals?.changePercent ?? 0) >= 0;
+  const changePercent = fundamentals?.changePercent ?? 0;
 
   return (
     <div className="flex flex-col gap-5 max-w-[1400px] mx-auto">
@@ -452,7 +830,7 @@ export default function DeepDiveTab({
             </span>
             {holdings.map((h) => {
               const ticker = h.ticker.toUpperCase();
-              const quote = stockPrices[ticker];
+              const quote = getOwn(stockPrices, ticker);
               const isSelected = fundamentals?.ticker.toUpperCase() === ticker;
               const pct = quote?.changePercent;
               return (
@@ -472,7 +850,7 @@ export default function DeepDiveTab({
                     <span
                       className={cn(
                         'text-[10px] font-semibold tabular-nums',
-                        pct >= 0 ? 'text-emerald-400' : 'text-rose-400',
+                        getSignedTextClass(pct),
                       )}
                     >
                       {formatSignedPct(pct, 1)}
@@ -485,29 +863,31 @@ export default function DeepDiveTab({
         )}
       </div>
 
-      {/* Saved Models Strip (compact when loaded, full grid when idle) */}
-      {status !== 'idle' && savedModelsList.length > 0 && (
+      {/* Saved Models Compact Strip (when loaded/loading/error) */}
+      {status !== 'idle' && valuationsList.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
           <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500 shrink-0 mr-1">
             <Bookmark className="w-3 h-3 text-violet-400" />
             Saved
           </span>
-          {savedModelsList.map((saved) => {
+          {valuationsList.map((saved) => {
             const ticker = saved.ticker.toUpperCase();
+            const docId =
+              saved.id ?? toValuationDocId(ticker, saved.modelType ?? 'dcf', saved.exitMultipleType);
             const isHeld = holdingTickersSet.has(ticker);
-            const livePrice = stockPrices[ticker]?.price;
+            const livePrice = getOwn(stockPrices, ticker)?.price;
             const hasLive =
               isHeld && livePrice != null && Number.isFinite(livePrice) && livePrice > 0;
             const upside =
               hasLive && saved.baseFairValue != null && Number.isFinite(saved.baseFairValue)
                 ? ((saved.baseFairValue - livePrice) / livePrice) * 100
                 : null;
-            const isSelected = fundamentals?.ticker.toUpperCase() === ticker;
+            const isSelected = activeDocId !== '' && activeDocId === docId;
             return (
               <button
-                key={ticker}
+                key={docId}
                 type="button"
-                onClick={() => handleSelectTicker(ticker)}
+                onClick={() => handleSelectSavedModel(saved)}
                 className={cn(
                   'flex items-center gap-2 px-2.5 py-1 rounded-lg border text-xs transition-all shrink-0',
                   isSelected
@@ -516,6 +896,14 @@ export default function DeepDiveTab({
                 )}
               >
                 <span className="font-bold">{ticker}</span>
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase tracking-wider',
+                    getModelBadgeClass(saved),
+                  )}
+                >
+                  {getValuationModelLabel(saved)}
+                </span>
                 <span className="text-[11px] text-zinc-400 tabular-nums">
                   {formatPrice(saved.baseFairValue)}
                 </span>
@@ -523,7 +911,7 @@ export default function DeepDiveTab({
                   <span
                     className={cn(
                       'text-[10px] font-bold tabular-nums',
-                      upside >= 0 ? 'text-emerald-400' : 'text-rose-400',
+                      getSignedTextClass(upside),
                     )}
                   >
                     {formatSignedPct(upside, 0)}
@@ -538,7 +926,7 @@ export default function DeepDiveTab({
       {/* IDLE STATE */}
       {status === 'idle' && (
         <div className="flex flex-col gap-5">
-          {/* Saved Models Strip / Grid */}
+          {/* Saved Models Grid */}
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -547,7 +935,7 @@ export default function DeepDiveTab({
                   Saved Valuation Models
                 </h2>
                 <span className="text-[11px] text-zinc-500 tabular-nums">
-                  ({savedModelsList.length})
+                  ({valuationsList.length})
                 </span>
               </div>
               <span className="text-[11px] text-zinc-500">
@@ -555,7 +943,7 @@ export default function DeepDiveTab({
               </span>
             </div>
 
-            {savedModelsList.length === 0 ? (
+            {valuationsList.length === 0 ? (
               <div className="border border-dashed border-zinc-800 rounded-xl py-10 px-6 text-center flex flex-col items-center gap-2.5">
                 <div className="w-11 h-11 rounded-2xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-center">
                   <BrainCircuit className="w-5 h-5 text-violet-400" />
@@ -563,16 +951,19 @@ export default function DeepDiveTab({
                 <div className="text-sm font-bold text-zinc-200">No saved valuation models yet</div>
                 <p className="text-xs text-zinc-500 max-w-md leading-relaxed">
                   Search any ticker above or pick a holding to load 10–15Y SEC EDGAR financials,
-                  model Bear / Base / Bull DCF scenarios, test Reverse DCF expectations, and save
-                  fair value targets.
+                  model Bear / Base / Bull DCF scenarios, test Reverse DCF expectations, or save
+                  EV/FCF, P/E, P/S, and P/B exit multiple targets.
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {savedModelsList.map((saved) => {
+                {valuationsList.map((saved) => {
                   const ticker = saved.ticker.toUpperCase();
+                  const docId =
+                    saved.id ??
+                    toValuationDocId(ticker, saved.modelType ?? 'dcf', saved.exitMultipleType);
                   const isHeld = holdingTickersSet.has(ticker);
-                  const livePrice = stockPrices[ticker]?.price;
+                  const livePrice = getOwn(stockPrices, ticker)?.price;
                   const hasLivePrice =
                     isHeld && livePrice != null && Number.isFinite(livePrice) && livePrice > 0;
                   const upsidePct =
@@ -581,21 +972,32 @@ export default function DeepDiveTab({
                     Number.isFinite(saved.baseFairValue)
                       ? ((saved.baseFairValue - livePrice) / livePrice) * 100
                       : null;
+                  const isExitModel = saved.modelType === 'exit-multiple';
+                  const horizonYears =
+                    saved.exitHorizonYears ?? saved.exitMultiples?.horizonYears ?? 5;
 
                   return (
                     <button
-                      key={ticker}
+                      key={docId}
                       type="button"
-                      onClick={() => handleSelectTicker(ticker)}
+                      onClick={() => handleSelectSavedModel(saved)}
                       className="text-left bg-zinc-950/70 hover:bg-zinc-800/50 border border-zinc-800 hover:border-violet-500/40 rounded-xl p-4 transition-all flex flex-col gap-3 group"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <TickerLogo ticker={ticker} size="sm" />
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-sm font-bold text-white group-hover:text-violet-300 transition-colors">
                                 {ticker}
+                              </span>
+                              <span
+                                className={cn(
+                                  'px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase tracking-wider shrink-0',
+                                  getModelBadgeClass(saved),
+                                )}
+                              >
+                                {getValuationModelLabel(saved)}
                               </span>
                               {isHeld && (
                                 <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[9px] font-bold uppercase tracking-widest text-zinc-400">
@@ -613,9 +1015,7 @@ export default function DeepDiveTab({
                           <span
                             className={cn(
                               'px-2 py-0.5 rounded-full text-xs font-bold tabular-nums border shrink-0',
-                              upsidePct >= 0
-                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                                : 'bg-rose-500/15 border-rose-500/30 text-rose-300',
+                              getSignedPillClass(upsidePct),
                             )}
                           >
                             {formatSignedPct(upsidePct, 1)}
@@ -626,7 +1026,7 @@ export default function DeepDiveTab({
                       <div className="flex items-end justify-between gap-2 pt-2 border-t border-zinc-800/80">
                         <div>
                           <div className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">
-                            Base Fair Value
+                            Fair Value
                           </div>
                           <div className="text-lg font-bold text-white tabular-nums mt-0.5">
                             {formatPrice(saved.baseFairValue)}
@@ -656,6 +1056,31 @@ export default function DeepDiveTab({
                           )}
                         </div>
                       </div>
+
+                      {isExitModel &&
+                        (saved.exitFuturePrice != null || saved.exitIrrPct != null) && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400 tabular-nums border-t border-zinc-800/60 pt-2">
+                            <span>
+                              {horizonYears}Y Target{' '}
+                              <span className="font-semibold text-zinc-200">
+                                {formatPrice(saved.exitFuturePrice)}
+                              </span>
+                            </span>
+                            {saved.exitIrrPct != null && Number.isFinite(saved.exitIrrPct) && (
+                              <span>
+                                IRR{' '}
+                                <span
+                                  className={cn(
+                                    'font-semibold',
+                                    getSignedTextClass(saved.exitIrrPct),
+                                  )}
+                                >
+                                  {formatSignedPct(saved.exitIrrPct, 1)}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                       {saved.notes && (
                         <div className="text-[11px] text-zinc-400 truncate border-t border-zinc-800/60 pt-2">
@@ -687,7 +1112,7 @@ export default function DeepDiveTab({
               {
                 icon: TrendingUp,
                 title: 'Exit Multiples & IRR',
-                desc: 'Projects 5Y or 10Y implied share prices, total return %, and annualized CAGR under target EV/FCF and P/E exit multiples.',
+                desc: 'Models 5Y or 10Y exit valuations across EV/FCF, P/E, P/S, and P/B with discounted Present Fair Value, margin of safety, and implied annualized IRR.',
                 accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
               },
             ].map((card) => {
@@ -750,7 +1175,7 @@ export default function DeepDiveTab({
       )}
 
       {/* LOADED WORKBENCH */}
-      {status === 'success' && fundamentals && scenarios && exitMultiples && (
+      {status === 'success' && fundamentals && scenarios && exitDrafts && (
         <div className="flex flex-col gap-4">
           {/* Top Breadcrumb + Utility Links */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -772,7 +1197,10 @@ export default function DeepDiveTab({
                 title="Force-refresh SEC EDGAR / FMP / Yahoo financial statements (preserves your current assumptions)"
               >
                 <RefreshCw
-                  className={cn('w-3.5 h-3.5', isRefreshingFinancials && 'animate-spin text-violet-400')}
+                  className={cn(
+                    'w-3.5 h-3.5',
+                    isRefreshingFinancials && 'animate-spin text-violet-400',
+                  )}
                 />
                 <span>{isRefreshingFinancials ? 'Refreshing...' : 'Refresh Financials'}</span>
               </button>
@@ -841,10 +1269,11 @@ export default function DeepDiveTab({
               <div
                 className={cn(
                   'text-xs font-bold mt-0.5 tabular-nums',
-                  isPositiveChange ? 'text-emerald-400' : 'text-rose-400',
+                  getSignedTextClass(changePercent),
                 )}
               >
-                {isPositiveChange ? '▲' : '▼'} {formatSignedPct(fundamentals.changePercent, 2)} today
+                {changePercent > 0.05 ? '▲ ' : changePercent < -0.05 ? '▼ ' : ''}
+                {formatSignedPct(changePercent, 2)} today
                 <span className="ml-1.5 text-[10px] font-semibold text-zinc-500">
                   ({fundamentals.currency})
                 </span>
@@ -903,9 +1332,7 @@ export default function DeepDiveTab({
                       onClick={() => setActiveCalcTab(tab.id)}
                       className={cn(
                         'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all whitespace-nowrap',
-                        active
-                          ? 'bg-white text-zinc-950'
-                          : 'text-zinc-400 hover:text-zinc-200',
+                        active ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-zinc-200',
                       )}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -922,11 +1349,11 @@ export default function DeepDiveTab({
                   onClick={() => setShowNotes((prev) => !prev)}
                   className={cn(
                     'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors',
-                    showNotes || notes.trim()
+                    showNotes || activeNotes.trim()
                       ? 'bg-zinc-800 border-zinc-700 text-zinc-200'
                       : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200',
                   )}
-                  title="Add valuation thesis notes"
+                  title={`Add valuation thesis notes for ${activeShortLabel}`}
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>Notes</span>
@@ -941,31 +1368,31 @@ export default function DeepDiveTab({
                   <span>Reset Defaults</span>
                 </button>
 
-                {savedForCurrent && (
+                {savedForActiveSlot && (
                   <button
                     type="button"
                     onClick={handleDeleteSaved}
-                    disabled={isDeleting}
+                    disabled={isSaving || isDeleting}
                     className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-950/70 border border-rose-800/60 text-xs font-bold text-rose-300 hover:text-rose-200 transition-colors disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>{isDeleting ? 'Deleting...' : 'Delete Saved'}</span>
+                    <span>{isDeleting ? 'Deleting...' : `Delete ${activeShortLabel}`}</span>
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={handleSaveModel}
-                  disabled={isSaving}
+                  disabled={isSaving || isDeleting}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-bold text-white transition-colors"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>
                     {isSaving
                       ? 'Saving...'
-                      : savedForCurrent && !hasUnsavedChanges
-                        ? 'Saved'
-                        : 'Save Model'}
+                      : savedForActiveSlot && !activeDirty
+                        ? `Saved ${activeShortLabel}`
+                        : `Save ${activeShortLabel} Model`}
                   </span>
                 </button>
               </div>
@@ -974,14 +1401,10 @@ export default function DeepDiveTab({
             {showNotes && (
               <div className="pt-2 border-t border-zinc-800/80">
                 <textarea
-                  value={notes}
-                  onChange={(e) => {
-                    hasUserEditedRef.current = true;
-                    setHasUnsavedChanges(true);
-                    setNotes(e.target.value);
-                  }}
+                  value={activeNotes}
+                  onChange={(e) => handleNotesChange(e.target.value)}
                   rows={2}
-                  placeholder="Optional valuation thesis notes (saved alongside your Bear/Base/Bull & Exit Multiples assumptions)..."
+                  placeholder={`Optional valuation thesis notes for your ${activeShortLabel} model...`}
                   aria-label="Valuation thesis notes"
                   className="w-full bg-zinc-950 border border-zinc-800 focus:border-violet-500 rounded-lg px-3 py-2 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none resize-y"
                 />
@@ -1018,7 +1441,9 @@ export default function DeepDiveTab({
           {activeCalcTab === 'exit-multiples' && (
             <ExitMultiplesPanel
               fundamentals={fundamentals}
-              assumptions={exitMultiples}
+              assumptions={exitDrafts[activeMultipleType]}
+              savedMultiples={savedMultiplesSet}
+              onSelectMultiple={setActiveMultipleType}
               onChange={handleExitMultiplesChange}
             />
           )}

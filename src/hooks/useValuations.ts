@@ -1,12 +1,41 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { User } from 'firebase/auth';
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { toast } from 'sonner';
 import { db } from '../firebase';
-import { SavedValuation } from '../types';
+import type { ExitMultipleType, SavedValuation, ValuationModelType } from '../types';
+import {
+  getValuationModelLabel,
+  isExitMultipleType,
+  normalizeSavedValuation,
+  toValuationDocId,
+} from '../lib/valuationMath';
 
-function toValuationDocId(ticker: string): string {
-  return ticker.trim().toUpperCase().replace(/\//g, '-');
+function sanitizeValuationDocId(raw: string): string {
+  const trimmed = raw.trim().replace(/\//g, '-');
+  if (!trimmed) return '';
+  const exitIdx = trimmed.toLowerCase().indexOf('__exit-');
+  if (exitIdx !== -1) {
+    const prefix = trimmed.slice(0, exitIdx).toUpperCase();
+    const suffix = trimmed.slice(exitIdx).toLowerCase();
+    return `${prefix}${suffix}`;
+  }
+  return trimmed.toUpperCase();
+}
+
+function parseTimestampMs(iso: string | undefined): number {
+  if (typeof iso !== 'string' || !iso) return Number.NEGATIVE_INFINITY;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+}
+
+function compareSavedValuationsNewestFirst(a: SavedValuation, b: SavedValuation): number {
+  const timeA = parseTimestampMs(a.updatedAt);
+  const timeB = parseTimestampMs(b.updatedAt);
+  if (timeA !== timeB) {
+    return timeB - timeA;
+  }
+  return (a.id ?? '').localeCompare(b.id ?? '');
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -27,16 +56,19 @@ function stripUndefinedDeep<T>(value: T): T {
 
 export function useValuations(user: User | null): {
   valuations: Record<string, SavedValuation>;
+  valuationsList: SavedValuation[];
+  valuationsById: Record<string, SavedValuation>;
+  valuationsByTicker: Record<string, SavedValuation[]>;
   isLoading: boolean;
-  saveValuation: (valuation: Omit<SavedValuation, 'updatedAt'>) => Promise<void>;
-  deleteValuation: (ticker: string) => Promise<void>;
+  saveValuation: (valuation: Omit<SavedValuation, 'updatedAt'>) => Promise<string>;
+  deleteValuation: (docIdOrTicker: string) => Promise<void>;
 } {
-  const [valuations, setValuations] = useState<Record<string, SavedValuation>>({});
+  const [valuationsList, setValuationsList] = useState<SavedValuation[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
     if (!user) {
-      setValuations({});
+      setValuationsList([]);
       setIsLoading(false);
       return;
     }
@@ -45,18 +77,10 @@ export function useValuations(user: User | null): {
     const unsub = onSnapshot(
       collection(db, 'users', user.uid, 'valuations'),
       (snap) => {
-        const next: Record<string, SavedValuation> = {};
-        for (const d of snap.docs) {
-          const data = d.data() as SavedValuation;
-          const key = (typeof data.ticker === 'string' && data.ticker.trim()
-            ? data.ticker
-            : d.id
-          )
-            .trim()
-            .toUpperCase();
-          next[key] = { ...data, ticker: key };
-        }
-        setValuations(next);
+        const list: SavedValuation[] = snap.docs
+          .map((d) => normalizeSavedValuation(d.id, d.data() as SavedValuation))
+          .sort(compareSavedValuationsNewestFirst);
+        setValuationsList(list);
         setIsLoading(false);
       },
       (err) => {
@@ -68,27 +92,110 @@ export function useValuations(user: User | null): {
     return () => unsub();
   }, [user]);
 
-  const saveValuation = useCallback(
-    async (valuation: Omit<SavedValuation, 'updatedAt'>) => {
-      if (!user) return;
-      const normalizedTicker = valuation.ticker.trim().toUpperCase();
-      if (!normalizedTicker) return;
+  const { valuations, valuationsById, valuationsByTicker } = useMemo(() => {
+    const primary: Record<string, SavedValuation> = {};
+    const byId: Record<string, SavedValuation> = {};
+    const byTicker: Record<string, SavedValuation[]> = {};
 
-      const docId = toValuationDocId(normalizedTicker);
-      const payload = stripUndefinedDeep<SavedValuation>({
+    for (const saved of valuationsList) {
+      if (saved.id) {
+        byId[saved.id] = saved;
+      }
+      const ticker = saved.ticker;
+      if (ticker) {
+        if (!Object.prototype.hasOwnProperty.call(byTicker, ticker)) {
+          byTicker[ticker] = [];
+        }
+        byTicker[ticker].push(saved);
+        if (!Object.prototype.hasOwnProperty.call(primary, ticker)) {
+          primary[ticker] = saved;
+        }
+      }
+    }
+
+    return {
+      valuations: primary,
+      valuationsById: byId,
+      valuationsByTicker: byTicker,
+    };
+  }, [valuationsList]);
+
+  const valuationsByIdRef = useRef<Record<string, SavedValuation>>(valuationsById);
+  valuationsByIdRef.current = valuationsById;
+
+  const saveValuation = useCallback(
+    async (valuation: Omit<SavedValuation, 'updatedAt'>): Promise<string> => {
+      if (!user) return '';
+      const normalizedTicker =
+        typeof valuation.ticker === 'string' ? valuation.ticker.trim().toUpperCase() : '';
+      if (!normalizedTicker) return '';
+
+      const rawId = typeof valuation.id === 'string' ? sanitizeValuationDocId(valuation.id) : '';
+      const initialModelType: ValuationModelType =
+        valuation.modelType === 'exit-multiple' ? 'exit-multiple' : 'dcf';
+      const initialExitMultipleType: ExitMultipleType | undefined =
+        initialModelType === 'exit-multiple'
+          ? isExitMultipleType(valuation.exitMultipleType)
+            ? valuation.exitMultipleType
+            : isExitMultipleType(valuation.exitMultiples?.multipleType)
+              ? valuation.exitMultiples.multipleType
+              : 'ev-fcf'
+          : undefined;
+      const docId =
+        rawId || toValuationDocId(normalizedTicker, initialModelType, initialExitMultipleType);
+
+      const normalizedMeta = normalizeSavedValuation(docId, {
         ...valuation,
         ticker: normalizedTicker,
-        baseFairValue: valuation.baseFairValue ?? null,
-        priceAtSave: valuation.priceAtSave ?? null,
+        updatedAt: '',
+      });
+      const modelType: ValuationModelType = normalizedMeta.modelType ?? 'dcf';
+      const exitMultipleType: ExitMultipleType | undefined = normalizedMeta.exitMultipleType;
+
+      const safeScenarios =
+        valuation.scenarios &&
+        typeof valuation.scenarios === 'object' &&
+        !Array.isArray(valuation.scenarios)
+          ? valuation.scenarios
+          : ({} as SavedValuation['scenarios']);
+      const safeExitMultiples =
+        valuation.exitMultiples &&
+        typeof valuation.exitMultiples === 'object' &&
+        !Array.isArray(valuation.exitMultiples)
+          ? valuation.exitMultiples
+          : ({} as SavedValuation['exitMultiples']);
+
+      const baseFairValue =
+        typeof valuation.baseFairValue === 'number' && Number.isFinite(valuation.baseFairValue)
+          ? valuation.baseFairValue
+          : null;
+      const priceAtSave =
+        typeof valuation.priceAtSave === 'number' && Number.isFinite(valuation.priceAtSave)
+          ? valuation.priceAtSave
+          : null;
+
+      const payload = stripUndefinedDeep<SavedValuation>({
+        ...valuation,
+        id: docId,
+        ticker: normalizedTicker,
+        modelType,
+        exitMultipleType,
+        scenarios: safeScenarios,
+        exitMultiples: safeExitMultiples,
+        baseFairValue,
+        priceAtSave,
         updatedAt: new Date().toISOString(),
       });
 
+      const modelLabel = getValuationModelLabel({ modelType, exitMultipleType });
+
       try {
         await setDoc(doc(db, 'users', user.uid, 'valuations', docId), payload);
-        toast.success(`Saved ${normalizedTicker} valuation model`);
+        toast.success(`Saved ${normalizedTicker} ${modelLabel} model`);
+        return docId;
       } catch (err) {
         console.error('Failed to save valuation:', err);
-        toast.error(`Failed to save ${normalizedTicker} valuation`);
+        toast.error(`Failed to save ${normalizedTicker} ${modelLabel} model`);
         throw err;
       }
     },
@@ -96,23 +203,38 @@ export function useValuations(user: User | null): {
   );
 
   const deleteValuation = useCallback(
-    async (ticker: string) => {
+    async (docIdOrTicker: string): Promise<void> => {
       if (!user) return;
-      const normalizedTicker = ticker.trim().toUpperCase();
-      if (!normalizedTicker) return;
+      if (typeof docIdOrTicker !== 'string') return;
+      const docId = sanitizeValuationDocId(docIdOrTicker);
+      if (!docId) return;
 
-      const docId = toValuationDocId(normalizedTicker);
+      const existing = Object.prototype.hasOwnProperty.call(valuationsByIdRef.current, docId)
+        ? valuationsByIdRef.current[docId]
+        : null;
+      const parsed = existing ?? normalizeSavedValuation(docId, { ticker: '' } as SavedValuation);
+      const displayTicker = parsed.ticker || docId;
+      const modelLabel = getValuationModelLabel(parsed);
+
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'valuations', docId));
-        toast.success(`Deleted ${normalizedTicker} valuation model`);
+        toast.success(`Deleted ${displayTicker} ${modelLabel} model`);
       } catch (err) {
         console.error('Failed to delete valuation:', err);
-        toast.error(`Failed to delete ${normalizedTicker} valuation`);
+        toast.error(`Failed to delete ${displayTicker} ${modelLabel} model`);
         throw err;
       }
     },
     [user],
   );
 
-  return { valuations, isLoading, saveValuation, deleteValuation };
+  return {
+    valuations,
+    valuationsList,
+    valuationsById,
+    valuationsByTicker,
+    isLoading,
+    saveValuation,
+    deleteValuation,
+  };
 }

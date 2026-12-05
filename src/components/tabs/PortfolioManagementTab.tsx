@@ -37,14 +37,16 @@ export interface PortfolioManagementTabProps {
   stockPrices: Record<string, StockData>;
   cashBalance: number;
   valuations: Record<string, SavedValuation>;
+  valuationsByTicker: Record<string, SavedValuation[]>;
   scorecards: EarningsScorecard[];
   config: PortfolioManagementConfig;
   onChangeMode: (ticker: string, mode: PositionMode) => Promise<void>;
+  onSelectModel: (ticker: string, modelId: string) => Promise<void>;
   onAddCandidate: (ticker: string) => Promise<void>;
   onRemoveCandidate: (ticker: string) => Promise<void>;
   onUpdateGuardrails: (patch: GuardrailsPatch) => Promise<void>;
   onResetConfig: () => Promise<void>;
-  onDeepDiveTicker: (ticker: string) => void;
+  onDeepDiveTicker: (ticker: string, modelId?: string) => void;
   onEarningsTicker: (ticker: string) => void;
 }
 
@@ -199,9 +201,11 @@ export default function PortfolioManagementTab({
   stockPrices,
   cashBalance,
   valuations,
+  valuationsByTicker,
   scorecards,
   config,
   onChangeMode,
+  onSelectModel,
   onAddCandidate,
   onRemoveCandidate,
   onUpdateGuardrails,
@@ -403,10 +407,11 @@ export default function PortfolioManagementTab({
         stockPrices: effectiveStockPrices,
         cashBalance,
         valuations,
+        valuationsByTicker,
         scorecards,
         config,
       }),
-    [holdings, effectiveStockPrices, cashBalance, valuations, scorecards, config],
+    [holdings, effectiveStockPrices, cashBalance, valuations, valuationsByTicker, scorecards, config],
   );
 
   const availableCandidates = useMemo<CandidateOption[]>(() => {
@@ -414,31 +419,44 @@ export default function PortfolioManagementTab({
       config.candidates.map((c) => c.trim().toUpperCase()).filter(Boolean),
     );
 
-    const normalizedValuations: Record<string, SavedValuation> = {};
-    for (const [key, val] of Object.entries(valuations)) {
-      const ticker = key.trim().toUpperCase();
-      if (ticker && val) {
-        normalizedValuations[ticker] = val;
+    const modelsByTicker = new Map<string, SavedValuation[]>();
+    const tickerEntries = Object.entries(valuationsByTicker);
+    if (tickerEntries.length > 0) {
+      for (const [key, list] of tickerEntries) {
+        const ticker = key.trim().toUpperCase();
+        if (!ticker || !Array.isArray(list)) continue;
+        const validModels = list.filter(Boolean);
+        if (validModels.length > 0) {
+          const existing = modelsByTicker.get(ticker);
+          modelsByTicker.set(ticker, existing ? [...existing, ...validModels] : validModels);
+        }
+      }
+    } else {
+      for (const [key, val] of Object.entries(valuations)) {
+        const ticker = key.trim().toUpperCase();
+        if (ticker && val) {
+          modelsByTicker.set(ticker, [val]);
+        }
       }
     }
 
     const latestScorecards = getLatestScorecardByTicker(scorecards);
 
     const tickerUnion = new Set<string>([
-      ...Object.keys(normalizedValuations),
+      ...modelsByTicker.keys(),
       ...Object.keys(latestScorecards),
     ]);
 
     const options: CandidateOption[] = [];
     for (const ticker of tickerUnion) {
       if (heldTickers.has(ticker) || existingCandidates.has(ticker)) continue;
-      const val = normalizedValuations[ticker];
+      const models = modelsByTicker.get(ticker) ?? [];
       const sc = latestScorecards[ticker];
-      const hasValuation = Boolean(
-        val &&
-          (isPositiveFinite(val.baseFairValue) ||
-            isPositiveFinite(val.bearFairValue) ||
-            isPositiveFinite(val.bullFairValue)),
+      const hasValuation = models.some(
+        (val) =>
+          isPositiveFinite(val.baseFairValue) ||
+          isPositiveFinite(val.bearFairValue) ||
+          isPositiveFinite(val.bullFairValue),
       );
       const hasScorecard = Boolean(sc);
       if (!hasValuation && !hasScorecard) continue;
@@ -458,7 +476,7 @@ export default function PortfolioManagementTab({
     });
 
     return options;
-  }, [valuations, scorecards, heldTickers, config.candidates]);
+  }, [valuations, valuationsByTicker, scorecards, heldTickers, config.candidates]);
 
   // Error-safe wrappers for Firestore mutations (hook shows error toasts)
   const handleChangeMode = useCallback(
@@ -466,6 +484,13 @@ export default function PortfolioManagementTab({
       void onChangeMode(ticker, mode).catch(() => {});
     },
     [onChangeMode],
+  );
+
+  const handleSelectModel = useCallback(
+    (ticker: string, modelId: string) => {
+      void onSelectModel(ticker, modelId).catch(() => {});
+    },
+    [onSelectModel],
   );
 
   const handleAddCandidate = useCallback(
@@ -906,6 +931,7 @@ export default function PortfolioManagementTab({
             valuationBasis={config.valuationBasis}
             useBetaDamping={config.useBetaDamping}
             onChangeMode={handleChangeMode}
+            onSelectModel={handleSelectModel}
             onRemoveCandidate={handleRemoveCandidate}
             onDeepDiveTicker={onDeepDiveTicker}
             onEarningsTicker={onEarningsTicker}
