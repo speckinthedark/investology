@@ -36,7 +36,6 @@ import {
   EXIT_MULTIPLE_TYPES,
   getExitMultipleShortLabel,
   getValuationModelLabel,
-  normalizeSavedValuation,
   toValuationDocId,
 } from '../../lib/valuationMath';
 import TickerLogo from '../shared/TickerLogo';
@@ -248,14 +247,22 @@ export default function DeepDiveTab({
 
   const resolveModelRoute = useCallback(
     (modelId: string): { tab: CalculatorTab; multipleType?: ExitMultipleType } => {
-      const saved =
-        getOwn(valuationsByIdRef.current, modelId) ??
-        normalizeSavedValuation(modelId, { ticker: '' } as SavedValuation);
-      if (saved.modelType === 'exit-multiple') {
-        return {
-          tab: 'exit-multiples',
-          multipleType: saved.exitMultipleType ?? 'ev-fcf',
-        };
+      const saved = getOwn(valuationsByIdRef.current, modelId);
+      if (saved) {
+        if (saved.modelType === 'exit-multiple') {
+          return {
+            tab: 'exit-multiples',
+            multipleType: saved.exitMultipleType ?? 'ev-fcf',
+          };
+        }
+        return { tab: 'dcf' };
+      }
+
+      const normalizedId = modelId.trim().toLowerCase();
+      for (const multipleType of EXIT_MULTIPLE_TYPES) {
+        if (normalizedId.endsWith(`__exit-${multipleType}`)) {
+          return { tab: 'exit-multiples', multipleType };
+        }
       }
       return { tab: 'dcf' };
     },
@@ -657,7 +664,7 @@ export default function DeepDiveTab({
   };
 
   const handleSaveModel = async () => {
-    if (!fundamentals || !scenarios || !exitDrafts || !activeDocId || isSaving) return;
+    if (!fundamentals || !scenarios || !exitDrafts || !activeDocId || isSaving || isDeleting) return;
 
     const activeReqId = requestIdRef.current;
     const targetTicker = fundamentals.ticker.trim().toUpperCase();
@@ -742,7 +749,7 @@ export default function DeepDiveTab({
   };
 
   const handleDeleteSaved = async () => {
-    if (!fundamentals || !activeDocId || isDeleting) return;
+    if (!fundamentals || !activeDocId || isSaving || isDeleting) return;
     const activeReqId = requestIdRef.current;
     const slotKey = activeSlotKey;
     const docId = activeDocId;
@@ -1365,7 +1372,7 @@ export default function DeepDiveTab({
                   <button
                     type="button"
                     onClick={handleDeleteSaved}
-                    disabled={isDeleting}
+                    disabled={isSaving || isDeleting}
                     className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-950/70 border border-rose-800/60 text-xs font-bold text-rose-300 hover:text-rose-200 transition-colors disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -1376,7 +1383,7 @@ export default function DeepDiveTab({
                 <button
                   type="button"
                   onClick={handleSaveModel}
-                  disabled={isSaving}
+                  disabled={isSaving || isDeleting}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-bold text-white transition-colors"
                 >
                   <Save className="w-3.5 h-3.5" />
