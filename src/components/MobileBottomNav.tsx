@@ -1,17 +1,18 @@
-import { LayoutDashboard, ArrowUpDown, TrendingUp, BrainCircuit, Search, Link, Newspaper } from 'lucide-react';
+import { LayoutDashboard, ArrowUpDown, TrendingUp, BrainCircuit, Search, Link, Newspaper, Scale } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Tab } from './Sidebar';
 
 type DotStatus = 'connected' | 'error' | 'disconnected';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: React.ElementType }[] = [
-  { id: 'overview',      label: 'Overview',      icon: LayoutDashboard },
-  { id: 'transactions',  label: 'Transactions',  icon: ArrowUpDown },
-  { id: 'performance',   label: 'Performance',   icon: TrendingUp },
-  { id: 'research',      label: 'Research',      icon: Search },
-  { id: 'deep-dive',     label: 'Deep Dive',     icon: BrainCircuit },
-  { id: 'connections',   label: 'Connections',   icon: Link },
-  { id: 'earnings-prep', label: 'Earnings Prep', icon: Newspaper },
+  { id: 'overview',             label: 'Overview',      icon: LayoutDashboard },
+  { id: 'transactions',         label: 'Transactions',  icon: ArrowUpDown },
+  { id: 'performance',          label: 'Performance',   icon: TrendingUp },
+  { id: 'research',             label: 'Research',      icon: Search },
+  { id: 'deep-dive',            label: 'Deep Dive',     icon: BrainCircuit },
+  { id: 'connections',          label: 'Connections',   icon: Link },
+  { id: 'earnings-prep',        label: 'Earnings Prep', icon: Newspaper },
+  { id: 'portfolio-management', label: 'Sizing',        icon: Scale },
 ];
 
 interface Props {

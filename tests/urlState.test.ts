@@ -11,6 +11,7 @@ test('VALID_TABS includes all Sidebar tabs', () => {
     'research',
     'connections',
     'earnings-prep',
+    'portfolio-management',
   ]);
 });
 
@@ -26,9 +27,10 @@ test('parseUrlState preserves uppercase ticker only on research, earnings-prep, 
   assert.deepEqual(parseUrlState('?tab=earnings-prep&ticker=%20%20'), { tab: 'earnings-prep', ticker: null });
   assert.deepEqual(parseUrlState('?tab=research&ticker=%20%20'), { tab: 'research', ticker: null });
   assert.deepEqual(parseUrlState('?tab=deep-dive&ticker=%20%20'), { tab: 'deep-dive', ticker: null });
-  for (const nonTickerTab of ['overview', 'transactions', 'performance', 'connections']) {
+  for (const nonTickerTab of ['overview', 'transactions', 'performance', 'connections', 'portfolio-management']) {
     assert.deepEqual(parseUrlState(`?tab=${nonTickerTab}&ticker=NVDA`), { tab: nonTickerTab, ticker: null });
   }
+  assert.deepEqual(parseUrlState('?tab=portfolio-management'), { tab: 'portfolio-management', ticker: null });
 });
 
 test('buildUrlSearch keeps overview clean and encodes ticker only for research, earnings-prep, and deep-dive', () => {
@@ -44,4 +46,6 @@ test('buildUrlSearch keeps overview clean and encodes ticker only for research, 
   assert.equal(buildUrlSearch('research', 'aapl'), '?tab=research&ticker=AAPL');
   assert.equal(buildUrlSearch('earnings-prep', null), '?tab=earnings-prep');
   assert.equal(buildUrlSearch('earnings-prep', 'aapl'), '?tab=earnings-prep&ticker=AAPL');
+  assert.equal(buildUrlSearch('portfolio-management', null), '?tab=portfolio-management');
+  assert.equal(buildUrlSearch('portfolio-management', 'AAPL'), '?tab=portfolio-management');
 });

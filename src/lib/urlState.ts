@@ -8,6 +8,7 @@ export const VALID_TABS: readonly Tab[] = [
   'research',
   'connections',
   'earnings-prep',
+  'portfolio-management',
 ] as const;
 
 const TICKER_TABS = new Set<Tab>(['research', 'earnings-prep', 'deep-dive']);

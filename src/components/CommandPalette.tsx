@@ -12,6 +12,7 @@ import {
   Link,
   Newspaper,
   RefreshCw,
+  Scale,
   Search,
   TrendingUp,
   Wallet,
@@ -54,6 +55,7 @@ const NAV_ICONS: Record<string, ElementType> = {
   'deep-dive': BrainCircuit,
   connections: Link,
   'earnings-prep': Newspaper,
+  'portfolio-management': Scale,
 };
 
 function getCommandIcon(item: CommandItem, isHidden: boolean): ElementType {
