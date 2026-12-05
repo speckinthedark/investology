@@ -217,7 +217,9 @@ export default function PortfolioManagementTab({
   const [isCandidateMenuOpen, setIsCandidateMenuOpen] = useState(false);
 
   const mountedRef = useRef(true);
-  const inFlightRef = useRef<Set<string>>(new Set());
+  const activeUnheldCandidatesRef = useRef<Set<string>>(new Set());
+  const inFlightRef = useRef<Map<string, number>>(new Map());
+  const nextRequestTokenRef = useRef(0);
   const attemptedRef = useRef<Set<string>>(new Set());
   const candidatePopoverRef = useRef<HTMLDivElement>(null);
 
@@ -279,48 +281,110 @@ export default function PortfolioManagementTab({
 
   // On-demand live quotes for unheld watchlist candidates
   useEffect(() => {
-    const normalizedCandidates = config.candidates
-      .map((c) => c.trim().toUpperCase())
-      .filter(Boolean);
-    const activeCandidateSet = new Set(normalizedCandidates);
+    const activeUnheldCandidates = new Set<string>();
+    for (const raw of config.candidates) {
+      const ticker = raw.trim().toUpperCase();
+      if (ticker && !heldTickers.has(ticker)) {
+        activeUnheldCandidates.add(ticker);
+      }
+    }
+    activeUnheldCandidatesRef.current = activeUnheldCandidates;
 
-    // Prune removed candidates from attemptedRef so re-adding retries cleanly
+    const syncLoadingTickers = () => {
+      const next = Array.from(inFlightRef.current.keys()).filter((ticker) =>
+        activeUnheldCandidatesRef.current.has(ticker),
+      );
+      setLoadingCandidateTickers((prev) =>
+        prev.length === next.length && prev.every((item, idx) => item === next[idx]) ? prev : next,
+      );
+    };
+
+    // Invalidate removed or newly held tickers across attempt tracking, in-flight tokens, and cached quotes
     for (const ticker of attemptedRef.current) {
-      if (!activeCandidateSet.has(ticker)) {
+      if (!activeUnheldCandidates.has(ticker)) {
         attemptedRef.current.delete(ticker);
       }
     }
+    for (const ticker of inFlightRef.current.keys()) {
+      if (!activeUnheldCandidates.has(ticker)) {
+        inFlightRef.current.delete(ticker);
+      }
+    }
+    setCandidatePrices((prev) => {
+      let hasStale = false;
+      for (const key of Object.keys(prev)) {
+        if (!activeUnheldCandidates.has(key)) {
+          hasStale = true;
+          break;
+        }
+      }
+      if (!hasStale) return prev;
+      const next: Record<string, StockData> = {};
+      for (const [key, value] of Object.entries(prev)) {
+        if (activeUnheldCandidates.has(key)) {
+          next[key] = value;
+        }
+      }
+      return next;
+    });
 
-    const missing = normalizedCandidates.filter(
-      (ticker) =>
-        !heldTickers.has(ticker) &&
+    const missing: string[] = [];
+    for (const ticker of activeUnheldCandidates) {
+      if (inFlightRef.current.has(ticker)) {
+        // Keep attempt tracking synced for any active in-flight ticker
+        attemptedRef.current.add(ticker);
+        continue;
+      }
+      if (
         !normalizedStockPrices[ticker] &&
         !candidatePrices[ticker] &&
-        !inFlightRef.current.has(ticker) &&
-        !attemptedRef.current.has(ticker),
-    );
-
-    if (missing.length === 0) return;
-
-    for (const ticker of missing) {
-      inFlightRef.current.add(ticker);
-      attemptedRef.current.add(ticker);
+        !attemptedRef.current.has(ticker)
+      ) {
+        missing.push(ticker);
+      }
     }
-    setLoadingCandidateTickers(Array.from(inFlightRef.current));
 
-    for (const ticker of missing) {
+    if (missing.length === 0) {
+      syncLoadingTickers();
+      return;
+    }
+
+    const launches = missing.map((ticker) => {
+      const token = ++nextRequestTokenRef.current;
+      inFlightRef.current.set(ticker, token);
+      attemptedRef.current.add(ticker);
+      return { ticker, token };
+    });
+    syncLoadingTickers();
+
+    for (const { ticker, token } of launches) {
       fetchStockData(ticker)
         .then((data) => {
-          if (!mountedRef.current) return;
+          if (
+            !mountedRef.current ||
+            !activeUnheldCandidatesRef.current.has(ticker) ||
+            inFlightRef.current.get(ticker) !== token
+          ) {
+            return;
+          }
           setCandidatePrices((prev) => ({ ...prev, [ticker]: data }));
         })
         .catch((err) => {
+          if (
+            !mountedRef.current ||
+            !activeUnheldCandidatesRef.current.has(ticker) ||
+            inFlightRef.current.get(ticker) !== token
+          ) {
+            return;
+          }
           console.warn(`Failed to fetch quote for candidate ${ticker}:`, err);
         })
         .finally(() => {
-          inFlightRef.current.delete(ticker);
-          if (mountedRef.current) {
-            setLoadingCandidateTickers(Array.from(inFlightRef.current));
+          if (inFlightRef.current.get(ticker) === token) {
+            inFlightRef.current.delete(ticker);
+            if (mountedRef.current) {
+              syncLoadingTickers();
+            }
           }
         });
     }
