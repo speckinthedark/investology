@@ -10,6 +10,7 @@ import { useEarningsStories } from './hooks/useEarningsStories';
 import { useEarningsPrep } from './hooks/useEarningsPrep';
 import { useSnapshots } from './hooks/useSnapshots';
 import { useValuations } from './hooks/useValuations';
+import { usePortfolioManagement } from './hooks/usePortfolioManagement';
 import { fetchStockData, fetchSP500YTD, fetchFXRates } from './services/stockService';
 
 import LoginPage from './components/LoginPage';
@@ -31,6 +32,7 @@ import ResearchTab from './components/tabs/ResearchTab';
 import DeepDiveTab from './components/tabs/DeepDiveTab';
 import ConnectionsTab from './components/tabs/ConnectionsTab';
 import EarningsPrepTab from './components/tabs/EarningsPrepTab';
+import PortfolioManagementTab from './components/tabs/PortfolioManagementTab';
 import { useSnaptrade } from './hooks/useSnaptrade';
 
 import {
@@ -732,6 +734,14 @@ function AppShell({
   const { cycleCurrency } = useCurrency();
   const { valuations, saveValuation, deleteValuation } = useValuations(user);
   const { theses, scorecards, saveThesis, saveScorecard, deleteScorecard } = useEarningsPrep(user);
+  const {
+    config: portfolioMgmtConfig,
+    setPositionMode,
+    addCandidate,
+    removeCandidate,
+    updateGuardrails,
+    resetConfig,
+  } = usePortfolioManagement(user);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
   // Registered inside AppShell so signed-out LoginPage never mounts the listener or palette
@@ -900,6 +910,23 @@ function AppShell({
                     onTickerChange={(ticker) => onNavigate('earnings-prep', ticker)}
                     onResearchTicker={(ticker) => onNavigate('research', ticker)}
                     onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
+                  />
+                )}
+                {activeTab === 'portfolio-management' && (
+                  <PortfolioManagementTab
+                    holdings={holdings}
+                    stockPrices={stockPrices}
+                    cashBalance={cashBalance}
+                    valuations={valuations}
+                    scorecards={scorecards}
+                    config={portfolioMgmtConfig}
+                    onChangeMode={setPositionMode}
+                    onAddCandidate={addCandidate}
+                    onRemoveCandidate={removeCandidate}
+                    onUpdateGuardrails={updateGuardrails}
+                    onResetConfig={resetConfig}
+                    onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
+                    onEarningsTicker={(ticker) => onNavigate('earnings-prep', ticker)}
                   />
                 )}
               </motion.div>
