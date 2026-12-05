@@ -7,7 +7,11 @@ import {
   Info,
   X,
 } from 'lucide-react';
-import type { PositionSizingRow, SizingAction } from '../../lib/portfolioSizing';
+import type {
+  AvailableValuationModel,
+  PositionSizingRow,
+  SizingAction,
+} from '../../lib/portfolioSizing';
 import type { PositionMode, ValuationBasis } from '../../types';
 import { usePrivacy, HIDDEN } from '../../contexts/PrivacyContext';
 import { useCurrency } from '../../contexts/CurrencyContext';
@@ -20,8 +24,9 @@ export interface RebalanceTableProps {
   valuationBasis: ValuationBasis;
   useBetaDamping: boolean;
   onChangeMode: (ticker: string, mode: PositionMode) => void;
+  onSelectModel: (ticker: string, modelId: string) => void;
   onRemoveCandidate: (ticker: string) => void;
-  onDeepDiveTicker: (ticker: string) => void;
+  onDeepDiveTicker: (ticker: string, modelId?: string) => void;
   onEarningsTicker: (ticker: string) => void;
 }
 
@@ -140,11 +145,31 @@ function formatFactor(value: number | null, decimals = 2): string {
   });
 }
 
+function getModelBadgeClass(
+  model: Pick<AvailableValuationModel, 'modelType' | 'exitMultipleType'> | undefined,
+): string {
+  if (model?.modelType === 'exit-multiple') {
+    switch (model.exitMultipleType) {
+      case 'pe':
+        return 'bg-sky-500/15 border-sky-500/30 text-sky-300';
+      case 'ps':
+        return 'bg-amber-500/15 border-amber-500/30 text-amber-300';
+      case 'pb':
+        return 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
+      case 'ev-fcf':
+      default:
+        return 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
+    }
+  }
+  return 'bg-violet-500/15 border-violet-500/30 text-violet-300';
+}
+
 export function RebalanceTable({
   rows,
   valuationBasis,
   useBetaDamping,
   onChangeMode,
+  onSelectModel,
   onRemoveCandidate,
   onDeepDiveTicker,
   onEarningsTicker,
@@ -220,20 +245,43 @@ export function RebalanceTable({
     );
   };
 
+  const renderModelSelect = (row: PositionSizingRow) => (
+    <select
+      aria-label={`Valuation model for ${row.ticker}`}
+      value={row.selectedModelId ?? row.availableModels[0]?.id ?? ''}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        e.stopPropagation();
+        onSelectModel(row.ticker, e.target.value);
+      }}
+      className="bg-zinc-950 border border-zinc-700/80 hover:border-zinc-600 focus:border-violet-500 focus:outline-none text-[10px] font-bold text-zinc-200 rounded px-1.5 py-0.5 tabular-nums cursor-pointer transition-colors max-w-full"
+    >
+      {row.availableModels.map((model) => (
+        <option key={model.id} value={model.id} className="bg-zinc-950 text-zinc-200">
+          {model.label}
+        </option>
+      ))}
+    </select>
+  );
+
   const renderValuationCell = (row: PositionSizingRow) => {
     if (row.missingValuation) {
       return (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeepDiveTicker(row.ticker);
-          }}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-zinc-950 border border-dashed border-zinc-700 text-zinc-300 hover:text-violet-300 hover:border-violet-500/50 hover:bg-violet-500/10 transition-colors cursor-pointer"
-        >
-          Add Model
-          <ArrowRight className="w-3 h-3" />
-        </button>
+        <div className="flex flex-col items-start gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeepDiveTicker(row.ticker, row.selectedModelId ?? undefined);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-zinc-950 border border-dashed border-zinc-700 text-zinc-300 hover:text-violet-300 hover:border-violet-500/50 hover:bg-violet-500/10 transition-colors cursor-pointer"
+          >
+            Add Model
+            <ArrowRight className="w-3 h-3" />
+          </button>
+          {row.availableModels.length > 1 && renderModelSelect(row)}
+        </div>
       );
     }
 
@@ -245,32 +293,48 @@ export function RebalanceTable({
           ? 'text-rose-400'
           : 'text-zinc-300';
     return (
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onDeepDiveTicker(row.ticker);
-        }}
-        className="group text-left inline-flex flex-col items-start rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-zinc-800/70 transition-colors cursor-pointer"
-        title={`Open ${row.ticker} in Deep Dive`}
-      >
-        <div className="flex items-center gap-1.5">
-          <span className={cn('text-xs font-bold tabular-nums', upsideColorClass)}>
-            {formatPct(row.upsidePct, { signed: true })}
-          </span>
-          {row.usedBaseFallback && (
-            <span
-              className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 border border-amber-500/30 text-amber-300"
-              title={`No cached ${basisLabel} fair value on saved model; using Base fair value`}
-            >
-              Base fallback
+      <div className="flex flex-col items-start gap-1">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeepDiveTicker(row.ticker, row.selectedModelId ?? undefined);
+          }}
+          className="group text-left inline-flex flex-col items-start rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-zinc-800/70 transition-colors cursor-pointer"
+          title={`Open ${row.ticker}${row.selectedModelLabel ? ` (${row.selectedModelLabel})` : ''} in Deep Dive`}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className={cn('text-xs font-bold tabular-nums', upsideColorClass)}>
+              {formatPct(row.upsidePct, { signed: true })}
             </span>
-          )}
-        </div>
-        <span className="text-[11px] text-zinc-400 group-hover:text-zinc-300 tabular-nums">
-          FV {formatQuotePrice(row.fairValue)}
-        </span>
-      </button>
+            {row.usedBaseFallback && (
+              <span
+                className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 border border-amber-500/30 text-amber-300"
+                title={`No cached ${basisLabel} fair value on saved model; using Base fair value`}
+              >
+                Base fallback
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-zinc-400 group-hover:text-zinc-300 tabular-nums">
+              FV {formatQuotePrice(row.fairValue)}
+            </span>
+            {row.availableModels.length === 1 && row.selectedModelLabel && (
+              <span
+                className={cn(
+                  'px-1.5 py-0.5 rounded border text-[10px] font-bold leading-none whitespace-nowrap',
+                  getModelBadgeClass(row.availableModels[0]),
+                )}
+              >
+                {row.selectedModelLabel}
+              </span>
+            )}
+          </div>
+        </button>
+
+        {row.availableModels.length > 1 && renderModelSelect(row)}
+      </div>
     );
   };
 
@@ -512,7 +576,7 @@ export function RebalanceTable({
         </div>
 
         {/* Side-by-side position valuation & trade numbers */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1">
           <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-lg px-3 py-2">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
               Current Value
@@ -573,6 +637,22 @@ export function RebalanceTable({
             </div>
             <div className="text-[11px] text-zinc-500">
               {ACTION_META[row.action].label}
+            </div>
+          </div>
+
+          <div className="col-span-2 lg:col-span-1 bg-zinc-900/90 border border-zinc-800/80 rounded-lg px-3 py-2">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Valuation
+            </div>
+            <div className="text-xs font-bold text-zinc-200 tabular-nums mt-0.5 leading-snug">
+              {row.selectedModelLabel
+                ? `Model: ${row.selectedModelLabel} · Fair Value ${formatQuotePrice(row.fairValue)}`
+                : 'No saved model'}
+            </div>
+            <div className="text-[11px] text-zinc-500 tabular-nums">
+              {row.upsidePct !== null
+                ? `Implied ${formatPct(row.upsidePct, { signed: true })}`
+                : 'Add model in Deep Dive'}
             </div>
           </div>
         </div>

@@ -732,17 +732,54 @@ function AppShell({
   onSetShowImportGuide,
 }: AppShellProps) {
   const { cycleCurrency } = useCurrency();
-  const { valuations, saveValuation, deleteValuation } = useValuations(user);
+  const {
+    valuations,
+    valuationsList,
+    valuationsById,
+    valuationsByTicker,
+    saveValuation,
+    deleteValuation,
+  } = useValuations(user);
   const { theses, scorecards, saveThesis, saveScorecard, deleteScorecard } = useEarningsPrep(user);
   const {
     config: portfolioMgmtConfig,
     setPositionMode,
+    setSelectedModel,
     addCandidate,
     removeCandidate,
     updateGuardrails,
     resetConfig,
   } = usePortfolioManagement(user);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [deepDiveModelId, setDeepDiveModelId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== 'deep-dive' || routeTicker === null) {
+      setDeepDiveModelId(null);
+    }
+  }, [activeTab, routeTicker]);
+
+  useEffect(() => {
+    const handlePopState = () => setDeepDiveModelId(null);
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleNavigate = useCallback(
+    (tab: Tab, ticker: string | null = null) => {
+      setDeepDiveModelId(null);
+      onNavigate(tab, ticker);
+    },
+    [onNavigate],
+  );
+
+  const handleNavigateDeepDive = useCallback(
+    (ticker: string, modelId?: string) => {
+      setDeepDiveModelId(modelId ?? null);
+      onNavigate('deep-dive', ticker);
+    },
+    [onNavigate],
+  );
 
   // Registered inside AppShell so signed-out LoginPage never mounts the listener or palette
   useEffect(() => {
@@ -762,7 +799,7 @@ function AppShell({
 
         <Sidebar
           activeTab={activeTab}
-          onTabChange={(tab) => onNavigate(tab, null)}
+          onTabChange={(tab) => handleNavigate(tab, null)}
           onLogout={onLogout}
           user={user}
           isRefreshing={isRefreshing}
@@ -800,7 +837,7 @@ function AppShell({
             snaptradeLastSyncedAt={snaptrade.lastSyncedAt}
             snaptradeIsSyncing={snaptrade.isSyncing}
             snaptradeSyncError={snaptrade.syncError}
-            onNavigateToConnections={() => onNavigate('connections', null)}
+            onNavigateToConnections={() => handleNavigate('connections', null)}
           />
 
           {/* Scrollable tab content */}
@@ -831,8 +868,8 @@ function AppShell({
                     isInitialPricesLoading={isInitialPricesLoading}
                     onDeleteHolding={onDeleteHolding}
                     onSelectAsset={onSelectAsset}
-                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
-                    onNavigateToConnections={() => onNavigate('connections', null)}
+                    onResearchTicker={(ticker) => handleNavigate('research', ticker)}
+                    onNavigateToConnections={() => handleNavigate('connections', null)}
                   />
                 )}
                 {activeTab === 'transactions' && (
@@ -853,7 +890,7 @@ function AppShell({
                     isSnapshotsLoading={isSnapshotsLoading}
                     isCapturingSnapshot={isCapturingSnapshot}
                     onCaptureSnapshot={onCaptureSnapshot}
-                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
+                    onResearchTicker={(ticker) => handleNavigate('research', ticker)}
                     isInitialPricesLoading={isInitialPricesLoading}
                   />
                 )}
@@ -861,12 +898,14 @@ function AppShell({
                   <DeepDiveTab
                     holdings={holdings}
                     stockPrices={stockPrices}
-                    valuations={valuations}
+                    valuationsList={valuationsList}
+                    valuationsById={valuationsById}
                     onSaveValuation={saveValuation}
                     onDeleteValuation={deleteValuation}
                     initialTicker={activeTab === 'deep-dive' ? routeTicker : null}
-                    onTickerChange={(ticker) => onNavigate('deep-dive', ticker)}
-                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
+                    initialModelId={activeTab === 'deep-dive' ? deepDiveModelId : null}
+                    onTickerChange={(ticker) => handleNavigate('deep-dive', ticker)}
+                    onResearchTicker={(ticker) => handleNavigate('research', ticker)}
                   />
                 )}
                 {activeTab === 'research' && (
@@ -874,8 +913,8 @@ function AppShell({
                     holdings={holdings}
                     valuations={valuations}
                     initialTicker={activeTab === 'research' ? routeTicker : null}
-                    onTickerChange={(ticker) => onNavigate('research', ticker)}
-                    onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
+                    onTickerChange={(ticker) => handleNavigate('research', ticker)}
+                    onDeepDiveTicker={handleNavigateDeepDive}
                   />
                 )}
                 {activeTab === 'connections' && (
@@ -907,9 +946,9 @@ function AppShell({
                     onSaveScorecard={saveScorecard}
                     onDeleteScorecard={deleteScorecard}
                     initialTicker={activeTab === 'earnings-prep' ? routeTicker : null}
-                    onTickerChange={(ticker) => onNavigate('earnings-prep', ticker)}
-                    onResearchTicker={(ticker) => onNavigate('research', ticker)}
-                    onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
+                    onTickerChange={(ticker) => handleNavigate('earnings-prep', ticker)}
+                    onResearchTicker={(ticker) => handleNavigate('research', ticker)}
+                    onDeepDiveTicker={handleNavigateDeepDive}
                   />
                 )}
                 {activeTab === 'portfolio-management' && (
@@ -918,15 +957,17 @@ function AppShell({
                     stockPrices={stockPrices}
                     cashBalance={cashBalance}
                     valuations={valuations}
+                    valuationsByTicker={valuationsByTicker}
                     scorecards={scorecards}
                     config={portfolioMgmtConfig}
                     onChangeMode={setPositionMode}
+                    onSelectModel={setSelectedModel}
                     onAddCandidate={addCandidate}
                     onRemoveCandidate={removeCandidate}
                     onUpdateGuardrails={updateGuardrails}
                     onResetConfig={resetConfig}
-                    onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
-                    onEarningsTicker={(ticker) => onNavigate('earnings-prep', ticker)}
+                    onDeepDiveTicker={handleNavigateDeepDive}
+                    onEarningsTicker={(ticker) => handleNavigate('earnings-prep', ticker)}
                   />
                 )}
               </motion.div>
@@ -936,7 +977,7 @@ function AppShell({
 
         <MobileBottomNav
           activeTab={activeTab}
-          onTabChange={(tab) => onNavigate(tab, null)}
+          onTabChange={(tab) => handleNavigate(tab, null)}
           connectionStatus={connectionStatus}
         />
 
@@ -980,10 +1021,10 @@ function AppShell({
           onClose={() => setIsCommandPaletteOpen(false)}
           holdings={holdings}
           hasSnaptradeAccounts={snaptrade.accounts.length > 0}
-          onNavigateTab={(tab) => onNavigate(tab, null)}
-          onResearchTicker={(ticker) => onNavigate('research', ticker)}
-          onDeepDiveTicker={(ticker) => onNavigate('deep-dive', ticker)}
-          onEarningsTicker={(ticker) => onNavigate('earnings-prep', ticker)}
+          onNavigateTab={(tab) => handleNavigate(tab, null)}
+          onResearchTicker={(ticker) => handleNavigate('research', ticker)}
+          onDeepDiveTicker={(ticker) => handleNavigateDeepDive(ticker)}
+          onEarningsTicker={(ticker) => handleNavigate('earnings-prep', ticker)}
           onTogglePrivacy={onTogglePrivacy}
           onCycleCurrency={cycleCurrency}
           onRefreshPrices={onManualRefresh}
