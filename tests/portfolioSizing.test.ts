@@ -535,7 +535,7 @@ test('watchlist candidates, drift band holds, and bear/bull valuationBasis with 
     config: makeConfig({
       candidates: ['READY', 'FALLBACK', 'INCOMPLETE', 'HOLD1'], // HOLD1 duplicate should be ignored
       maxPositionPct: 50,
-      targetCashPct: 10, // pool = 90%, split 3 ways = 30% each? Wait: let's test drift hold on HOLD1!
+      targetCashPct: 10,
       driftThresholdPct: 2.0,
       valuationBasis: 'bear',
     }),
@@ -628,4 +628,84 @@ test('watchlist candidates, drift band holds, and bear/bull valuationBasis with 
   }
   assertClose(driftPlan.summary.estimatedBuyDollars, 0);
   assertClose(driftPlan.summary.estimatedTrimSellDollars, 0);
+});
+
+test('cash-only portfolio allocates eligible candidates and preserves targetCashReservePct without NaN', () => {
+  const emptyCashPlan = computePortfolioSizingPlan({
+    holdings: [],
+    stockPrices: {},
+    cashBalance: 100_000,
+    valuations: {},
+    scorecards: [],
+    config: makeConfig({
+      candidates: [],
+      maxPositionPct: 50,
+      targetCashPct: 15,
+    }),
+  });
+
+  assert.equal(emptyCashPlan.rows.length, 0);
+  assertClose(emptyCashPlan.summary.totalPortfolioValue, 100_000);
+  assertClose(emptyCashPlan.summary.currentCashDollars, 100_000);
+  assertClose(emptyCashPlan.summary.currentCashPct, 100);
+  assertClose(emptyCashPlan.summary.projectedCashDollars, 100_000);
+  assertClose(emptyCashPlan.summary.projectedCashPct, 100);
+  assertClose(emptyCashPlan.summary.deployablePoolDollars, 100_000);
+  assertClose(emptyCashPlan.summary.unallocatedCashDollars, 85_000);
+  assert.equal(emptyCashPlan.summary.weightedUpsidePct, null);
+
+  const plan = computePortfolioSizingPlan({
+    holdings: [],
+    stockPrices: {
+      CAND1: makeStock('CAND1', 100, 1.0),
+      CAND2: makeStock('CAND2', 50, 1.0),
+    },
+    cashBalance: 100_000,
+    valuations: {
+      CAND1: makeValuation('CAND1', 120), // +20%
+      CAND2: makeValuation('CAND2', 60), // +20%
+    },
+    scorecards: [makeScorecard('CAND1', 'A'), makeScorecard('CAND2', 'A')],
+    config: makeConfig({
+      candidates: ['CAND1', 'CAND2'],
+      maxPositionPct: 50,
+      targetCashPct: 15,
+      driftThresholdPct: 1.5,
+    }),
+  });
+
+  assert.equal(plan.rows.length, 2);
+  assertClose(plan.summary.totalPortfolioValue, 100_000);
+  assertClose(plan.summary.currentCashDollars, 100_000);
+  assertClose(plan.summary.currentCashPct, 100);
+  assertClose(plan.summary.targetCashDollars, 15_000);
+  assertClose(plan.summary.projectedCashDollars, 15_000);
+  assertClose(plan.summary.projectedCashPct, 15);
+  assertClose(plan.summary.unallocatedCashDollars, 0);
+  assertClose(plan.summary.estimatedBuyDollars, 85_000);
+  assertClose(plan.summary.estimatedTrimSellDollars, 0);
+  assertClose(plan.summary.weightedUpsidePct, 20);
+
+  const byTicker = Object.fromEntries(plan.rows.map((r) => [r.ticker, r]));
+  assert.equal(byTicker.CAND1.isCandidate, true);
+  assert.equal(byTicker.CAND1.action, 'buy');
+  assertClose(byTicker.CAND1.targetWeightPct, 42.5);
+  assertClose(byTicker.CAND1.targetDollars, 42_500);
+  assertClose(byTicker.CAND1.deltaDollars, 42_500);
+  assertClose(byTicker.CAND1.deltaShares, 425);
+
+  assert.equal(byTicker.CAND2.isCandidate, true);
+  assert.equal(byTicker.CAND2.action, 'buy');
+  assertClose(byTicker.CAND2.targetWeightPct, 42.5);
+  assertClose(byTicker.CAND2.targetDollars, 42_500);
+  assertClose(byTicker.CAND2.deltaDollars, 42_500);
+  assertClose(byTicker.CAND2.deltaShares, 850);
+
+  for (const row of plan.rows) {
+    assert.ok(Number.isFinite(row.currentWeightPct));
+    assert.ok(Number.isFinite(row.targetWeightPct));
+    assert.ok(Number.isFinite(row.driftPct));
+    assert.ok(Number.isFinite(row.deltaDollars));
+    assert.ok(Number.isFinite(row.deltaShares));
+  }
 });

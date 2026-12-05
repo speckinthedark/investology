@@ -237,7 +237,13 @@ export function RebalanceTable({
       );
     }
 
-    const upsidePositive = (row.upsidePct ?? 0) >= 0;
+    const upsideVal = row.upsidePct ?? 0;
+    const upsideColorClass =
+      upsideVal > 0.05
+        ? 'text-emerald-400'
+        : upsideVal < -0.05
+          ? 'text-rose-400'
+          : 'text-zinc-300';
     return (
       <button
         type="button"
@@ -249,12 +255,7 @@ export function RebalanceTable({
         title={`Open ${row.ticker} in Deep Dive`}
       >
         <div className="flex items-center gap-1.5">
-          <span
-            className={cn(
-              'text-xs font-bold tabular-nums',
-              upsidePositive ? 'text-emerald-400' : 'text-rose-400',
-            )}
-          >
+          <span className={cn('text-xs font-bold tabular-nums', upsideColorClass)}>
             {formatPct(row.upsidePct, { signed: true })}
           </span>
           {row.usedBaseFallback && (

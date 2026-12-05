@@ -480,7 +480,10 @@ export function computePortfolioSizingPlan(input: PortfolioSizingInput): Portfol
           uncapped = uncapped.filter((pos) => !cappedTickers.has(pos.ticker));
         } else {
           for (const pos of uncapped) {
-            const weight = ((pos.score ?? 0) / totalScore) * remainingWeightPct;
+            const weight = Math.min(
+              maxPositionPct,
+              ((pos.score ?? 0) / totalScore) * remainingWeightPct,
+            );
             targetWeightByTicker.set(pos.ticker, weight);
           }
           remainingWeightPct = 0;

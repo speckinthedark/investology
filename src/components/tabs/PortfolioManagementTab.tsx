@@ -441,6 +441,7 @@ export default function PortfolioManagementTab({
             isPositiveFinite(val.bullFairValue)),
       );
       const hasScorecard = Boolean(sc);
+      if (!hasValuation && !hasScorecard) continue;
       options.push({
         ticker,
         hasValuation,
@@ -496,11 +497,12 @@ export default function PortfolioManagementTab({
   const { summary } = plan;
   const heldCount = heldTickers.size;
   const candidateCount = plan.rows.filter((row) => row.isCandidate).length;
-  const activeEligibleCount = plan.rows.filter(
-    (row) => row.mode === 'active' && row.action !== 'needs-inputs',
+  const valuedTargetCount = plan.rows.filter(
+    (row) => row.upsidePct !== null && Number.isFinite(row.upsidePct) && row.targetDollars > 0,
   ).length;
 
-  const isEmptyPortfolio = heldCount === 0 && config.candidates.length === 0;
+  const isEmptyPortfolio =
+    heldCount === 0 && config.candidates.length === 0 && summary.currentCashDollars <= 0;
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
@@ -629,9 +631,11 @@ export default function PortfolioManagementTab({
                   'text-xl font-bold tabular-nums mt-1.5 tracking-tight',
                   summary.weightedUpsidePct === null
                     ? 'text-zinc-500'
-                    : summary.weightedUpsidePct >= 0
+                    : summary.weightedUpsidePct > 0.05
                       ? 'text-emerald-400'
-                      : 'text-rose-400',
+                      : summary.weightedUpsidePct < -0.05
+                        ? 'text-rose-400'
+                        : 'text-zinc-300',
                 )}
               >
                 {summary.weightedUpsidePct === null
@@ -639,8 +643,11 @@ export default function PortfolioManagementTab({
                   : formatPct(summary.weightedUpsidePct, { signed: true })}
               </div>
               <div className="text-[11px] text-zinc-400 tabular-nums mt-1">
-                {formatInt(activeEligibleCount)} active eligible{' '}
-                {activeEligibleCount === 1 ? 'position' : 'positions'}
+                {summary.weightedUpsidePct === null
+                  ? 'Needs valuations'
+                  : `across ${formatInt(valuedTargetCount)} valued ${
+                      valuedTargetCount === 1 ? 'position' : 'positions'
+                    }`}
               </div>
             </div>
           </div>
