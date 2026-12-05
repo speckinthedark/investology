@@ -515,7 +515,23 @@ export interface SavedValuation {
   scenarios: Record<ScenarioKey, DCFScenarioAssumptions>;
   exitMultiples: ExitMultiplesAssumptions;
   baseFairValue: number | null;     // cached at save time for instant Saved Models strip comparison
+  bearFairValue?: number | null;    // cached bear-case DCF fair value for portfolio sizing
+  bullFairValue?: number | null;    // cached bull-case DCF fair value for portfolio sizing
   priceAtSave: number | null;
   notes?: string;
+  updatedAt: string;
+}
+
+export type PositionMode = 'anchor' | 'active' | 'sell';
+export type ValuationBasis = 'base' | 'bear' | 'bull';
+
+export interface PortfolioManagementConfig {
+  modes: Record<string, PositionMode>;
+  candidates: string[];
+  maxPositionPct: number;
+  targetCashPct: number;
+  driftThresholdPct: number;
+  useBetaDamping: boolean;
+  valuationBasis: ValuationBasis;
   updatedAt: string;
 }

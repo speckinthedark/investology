@@ -332,6 +332,8 @@ export default function DeepDiveTab({
     const targetTicker = fundamentals.ticker.trim().toUpperCase();
     const prevHydrated = hydratedFromSavedRef.current;
     const baseResult = computeDCF(fundamentals, scenarios.base);
+    const bearResult = computeDCF(fundamentals, scenarios.bear);
+    const bullResult = computeDCF(fundamentals, scenarios.bull);
     // Mark hydrated before writing so Firestore's optimistic onSnapshot cannot re-hydrate mid-save
     hydratedFromSavedRef.current = targetTicker;
     setIsSaving(true);
@@ -341,6 +343,8 @@ export default function DeepDiveTab({
         scenarios,
         exitMultiples,
         baseFairValue: baseResult.valid ? baseResult.impliedSharePrice : null,
+        bearFairValue: bearResult.valid ? bearResult.impliedSharePrice : null,
+        bullFairValue: bullResult.valid ? bullResult.impliedSharePrice : null,
         priceAtSave:
           Number.isFinite(fundamentals.price) && fundamentals.price > 0
             ? fundamentals.price
