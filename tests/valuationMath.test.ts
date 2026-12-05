@@ -482,6 +482,14 @@ test('slot doc IDs, normalization, and valuation model labels handle legacy DCF 
   assert.equal(normalizedExit.modelType, 'exit-multiple');
   assert.equal(normalizedExit.exitMultipleType, 'pb');
 
+  const exitWithStaleInnerMultiple = normalizeSavedValuation('JPM__exit-pb', {
+    ...legacyRaw,
+    ticker: 'jpm',
+    exitMultiples: { ...seeded.exitMultiples, multipleType: 'ev-fcf' },
+  });
+  assert.equal(exitWithStaleInnerMultiple.modelType, 'exit-multiple');
+  assert.equal(exitWithStaleInnerMultiple.exitMultipleType, 'pb');
+
   assert.equal(getExitMultipleShortLabel('ev-fcf'), 'EV/FCF');
   assert.equal(getExitMultipleShortLabel('pe'), 'P/E');
   assert.equal(getExitMultipleShortLabel('ps'), 'P/S');

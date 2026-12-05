@@ -140,9 +140,10 @@ export function normalizeSavedValuation(docId: string, raw: SavedValuation): Sav
     modelType === 'exit-multiple'
       ? isExitMultipleType(raw.exitMultipleType)
         ? raw.exitMultipleType
-        : isExitMultipleType(raw.exitMultiples?.multipleType)
-          ? raw.exitMultiples.multipleType
-          : (suffixMultiple ?? 'ev-fcf')
+        : (suffixMultiple ??
+          (isExitMultipleType(raw.exitMultiples?.multipleType)
+            ? raw.exitMultiples.multipleType
+            : 'ev-fcf'))
       : undefined;
 
   const rawTicker = typeof raw.ticker === 'string' ? raw.ticker.trim().toUpperCase() : '';
